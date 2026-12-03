@@ -87,7 +87,7 @@ acceptance. The real-host acceptance boundary below remains unchanged.
 
 ## Install
 
-Follow the [installation and lifecycle guide](install.md) for the packaged
+Follow the [installation and lifecycle guide](https://github.com/dcc-mcp/dcc-mcp-premiere/blob/main/install.md) for the packaged
 adapter and generated UXP bridge. Configure the same private `ADOBEPY_TOKEN`
 in the environment for the adapter and bridge; do not put it on a command line.
 
