@@ -38,46 +38,48 @@ Re-run the generator after changing the catalog.
 
 ## Agent workflow
 
-Shell-capable agents should use the shared gateway through `dcc-mcp-cli`;
+Shell-capable agents should use the shared gateway through `dccmcp`;
 IDE users may continue to use the MCP endpoint. Prefer typed skills and tools
 over raw scripts.
 
 If the CLI is missing, ask the user before downloading or installing it. Follow
-the [official CLI bootstrap and installation guide](https://github.com/dcc-mcp/dcc-mcp-core/blob/v0.20.47/docs/guide/getting-started.md#installation),
-using its bundled Skill helper or a reviewed local installer. Do not pipe remote
+the [official CLI bootstrap and installation guide](https://github.com/dcc-mcp/dcc-mcp-cli#install),
+using the official installer after reviewing it. Do not pipe remote
 scripts into a shell or bypass the machine's script execution policy.
 
 Keep an official CLI installation current through the release manifest:
 
 ```bash
-dcc-mcp-cli update check
-# Only after user confirmation:
-dcc-mcp-cli update apply --yes
+dccmcp update check
+dccmcp update
 ```
 
-`update apply` stages the CLI for its next launch; it does not update or restart
-a running `dcc-mcp-server`. Update that server in its own environment.
+`update` checks, downloads, and stages the CLI for a subsequent operational
+invocation; it does not update or restart a running `dcc-mcp-server`. Update
+that server in its own environment. The current CLI also provides
+`dcc-mcp-cli` as a compatibility command; older installations can use the
+official installer to obtain `dccmcp`.
 
 Replace `TASK_DESCRIPTION`, `TOOL_SLUG`, `TASK_ID`, and the example JSON with
 the task, discovered tool, stable task session identifier, and arguments from
 that tool's schema before running these examples:
 
 ```bash
-dcc-mcp-cli dcc-types
-dcc-mcp-cli list
-dcc-mcp-cli search --query "TASK_DESCRIPTION" --dcc-type premiere
-dcc-mcp-cli describe TOOL_SLUG
-dcc-mcp-cli call TOOL_SLUG --json '{"key":"value"}' --require-gateway --agent-session-id TASK_ID
+dccmcp dcc-types
+dccmcp list
+dccmcp search --query "TASK_DESCRIPTION" --dcc-type premiere
+dccmcp describe TOOL_SLUG
+dccmcp call TOOL_SLUG --json '{"key":"value"}' --require-gateway --agent-session-id TASK_ID
 ```
 
 `dcc-types` reports release-catalog support; `list` reports live sessions. If a
 tool belongs to the inactive `premiere-project` skill, load it with
-`dcc-mcp-cli load-skill premiere-project --dcc-type premiere`, then search again.
+`dccmcp load-skill premiere-project --dcc-type premiere`, then search again.
 
 For post-task review, query only the bounded statistics for that task session:
 
 ```bash
-dcc-mcp-cli stats --range 24h --dcc-type premiere --session-id TASK_ID
+dccmcp stats --range 24h --dcc-type premiere --session-id TASK_ID
 ```
 
 Use this evidence to review Skill improvements, not as proof of native Premiere
@@ -85,16 +87,19 @@ acceptance. The real-host acceptance boundary below remains unchanged.
 
 ## Install
 
-```bash
-python -m pip install dcc-mcp-premiere
-adobepy install-bridge premiere --dest <plugin-dir> --token <non-default-token>
-```
+Follow the [installation and lifecycle guide](install.md) for the packaged
+adapter and generated UXP bridge. Configure the same private `ADOBEPY_TOKEN`
+in the environment for the adapter and bridge; do not put it on a command line.
+
+The published 0.6.3 wheel and this source tree both declare `adobepy==0.12.0`
+and `dcc-mcp-core>=0.20.34,<1.0.0`. These package requirements take precedence
+over the older compatibility ranges in the bundled `premiere-project` Skill.
 
 For development or an Internal deployment with an approved prebuilt UXP bridge,
 the shared CLI can link that bridge into the Adobe debug-plugin directory:
 
 ```powershell
-dcc-mcp-cli install --dcc-type premiere `
+dccmcp install --dcc-type premiere `
   --plugin-source F:\studio\artifacts\premiere-uxp-bridge `
   --adobe-debug-root F:\studio\adobe-debug `
   --execute
@@ -111,8 +116,8 @@ or later is required. Set
 connected host through DCC-MCP discovery:
 
 ```bash
-dcc-mcp-cli wait-ready --dcc-type premiere --timeout-secs 60
-dcc-mcp-cli load-skill premiere-project --dcc-type premiere
+dccmcp wait-ready --dcc-type premiere --timeout-secs 60
+dccmcp load-skill premiere-project --dcc-type premiere
 ```
 
 UXP Developer Tool remains a fallback for investigating a host-specific load
