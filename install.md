@@ -10,7 +10,7 @@ default and does not automate Adobe UXP Developer Tool or the Premiere UI.
 
 - Adobe Premiere Pro 25.6 or newer with UXP support.
 - Python 3.9 or newer containing `dcc-mcp-premiere` and
-  `dcc-mcp-core>=0.20.34,<1.0.0`.
+  `dcc-mcp-core>=0.22.2,<1.0.0`.
 - `ADOBEPY_TOKEN` set in the environment. Reuse the same private local token for
   the broker and UXP plugin; it is never written to reports or receipts.
 - Adobe UXP Developer Tool only for the adapter-owned manual loading path; it is
@@ -62,9 +62,9 @@ attestation or claim licensed live Premiere validation.
 
 | Adapter | Core | Premiere Pro / UXP | Python | Platform |
 |---|---|---|---|---|
-| 0.6.3 <!-- x-release-please-version --> | >=0.20.34,<1.0.0 | >=25.6.0 / manifest v5 | >=3.9 | Windows x64 |
-| 0.6.3 <!-- x-release-please-version --> | >=0.20.34,<1.0.0 | >=25.6.0 / manifest v5 | >=3.9 | macOS, operator-provided adobepy CLI |
-| 0.6.3 <!-- x-release-please-version --> | >=0.20.34,<1.0.0 | unavailable | >=3.9 | Linux unsupported |
+| 0.6.3 <!-- x-release-please-version --> | >=0.22.2,<1.0.0 | >=25.6.0 / manifest v5 | >=3.9 | Windows x64 |
+| 0.6.3 <!-- x-release-please-version --> | >=0.22.2,<1.0.0 | >=25.6.0 / manifest v5 | >=3.9 | macOS, operator-provided adobepy CLI |
+| 0.6.3 <!-- x-release-please-version --> | >=0.22.2,<1.0.0 | unavailable | >=3.9 | Linux unsupported |
 
 The core floor is the lowest release that ships every symbol the adapter imports
 (`capture_bootstrap_errors` since 0.19.90, `deployment.validate_install_sop_report`
