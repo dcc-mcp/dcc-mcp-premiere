@@ -186,7 +186,7 @@ set DCC_MCP_PREMIERE_SMOKE_ROOT=C:\path\to\writable-evidence
 python tools/live_premiere_smoke.py
 ```
 
-The smoke script uses `dcc-mcp-cli` for readiness, skill loading, and every
+The smoke script uses `dccmcp` for readiness, skill loading, and every
 typed call. It imports media, authors and inspects a sequence, adds a marker,
 saves a verified project copy, exports a verified frame, and prints hashes.
 Set `DCC_MCP_PREMIERE_SMOKE_EPR` to an allowlisted `.epr` file to include an AME

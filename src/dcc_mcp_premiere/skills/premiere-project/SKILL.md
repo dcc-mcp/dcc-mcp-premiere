@@ -5,7 +5,7 @@ description: >-
   sequences, edits, markers, saves, frames, and AME export jobs through the
   official UXP-backed typed facade. Not for raw JavaScript execution.
 license: MIT
-compatibility: "Premiere Pro 25.6+ UXP; adobepy 0.6.2+; dcc-mcp-core 0.19+"
+compatibility: "Premiere Pro 25.6+ UXP; adobepy 0.12.0; dcc-mcp-core >=0.22.2,<1.0.0"
 allowed-tools: Python
 metadata:
   dcc-mcp:
@@ -32,15 +32,15 @@ packaged installs and generated bridge builds. For an Internal deployment that
 already has an approved prebuilt UXP bridge, the shared CLI can provide the
 debug-link path:
 
-1. Run `dcc-mcp-cli doctor` to inspect the local CLI and gateway.
-2. Run `dcc-mcp-cli install --dcc-type premiere` with the approved bridge root
+1. Run `dccmcp doctor` to inspect the local CLI and gateway.
+2. Run `dccmcp install --dcc-type premiere` with the approved bridge root
    in `--plugin-source` and the Adobe debug root in `--adobe-debug-root`.
    Internal deployments may supply them through `DCC_MCP_PLUGIN_SOURCE` and
    `DCC_MCP_ADOBE_DEBUG_ROOT`. The bridge root must contain `manifest.json`;
    this adapter repository does not claim to package that generated bridge.
 3. Restart Premiere after the UXP debug link is created.
-4. Run `dcc-mcp-cli list` and
-   `dcc-mcp-cli wait-ready --dcc-type premiere` before loading this skill.
+4. Run `dccmcp list` and
+   `dccmcp wait-ready --dcc-type premiere` before loading this skill.
 
 The CLI owns debug-link policy. This skill does not create links, copy plugin
 files, or invoke UXP Developer Tool. A link on disk is not proof that Premiere

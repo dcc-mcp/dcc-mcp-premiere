@@ -33,8 +33,8 @@ REQUIRED_CORE_SYMBOLS: tuple[tuple[str, str], ...] = (
     ("dcc_mcp_core.skill", "skill_entry"),
 )
 
-# Supported Core baseline, verified against the symbols above and the v2
-# Install SOP artifact (introduced in Core 0.20.34).
+# Supported Core baseline. The v2 Install SOP artifact was introduced in Core
+# 0.20.34; 0.22.2 is the current organization-wide minimum.
 MIN_CORE_VERSION = "0.22.2"
 
 

@@ -23,7 +23,7 @@ For Internal workstation profiles with an approved prebuilt UXP bridge, the
 shared core CLI can link the bridge without UXP Developer Tool:
 
 ```powershell
-dcc-mcp-cli install --dcc-type premiere `
+dccmcp install --dcc-type premiere `
   --plugin-source <uxp-bridge-root> `
   --adobe-debug-root <studio-adobe-debug-root> `
   --execute

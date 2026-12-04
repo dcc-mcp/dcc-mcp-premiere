@@ -12,7 +12,7 @@ from typing import Any, Optional
 
 def run_cli(*args: str) -> Any:
     command = [
-        "dcc-mcp-cli",
+        "dccmcp",
         "--gateway",
         "local",
         "--output",
