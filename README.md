@@ -92,7 +92,7 @@ adapter and generated UXP bridge. Configure the same private `ADOBEPY_TOKEN`
 in the environment for the adapter and bridge; do not put it on a command line.
 
 The published 0.6.3 wheel and this source tree both declare `adobepy==0.12.0`
-and `dcc-mcp-core>=0.20.34,<1.0.0`. These package requirements take precedence
+and `dcc-mcp-core>=0.22.2,<1.0.0`. These package requirements take precedence
 over the older compatibility ranges in the bundled `premiere-project` Skill.
 
 For development or an Internal deployment with an approved prebuilt UXP bridge,
@@ -186,7 +186,7 @@ set DCC_MCP_PREMIERE_SMOKE_ROOT=C:\path\to\writable-evidence
 python tools/live_premiere_smoke.py
 ```
 
-The smoke script uses `dcc-mcp-cli` for readiness, skill loading, and every
+The smoke script uses `dccmcp` for readiness, skill loading, and every
 typed call. It imports media, authors and inspects a sequence, adds a marker,
 saves a verified project copy, exports a verified frame, and prints hashes.
 Set `DCC_MCP_PREMIERE_SMOKE_EPR` to an allowlisted `.epr` file to include an AME

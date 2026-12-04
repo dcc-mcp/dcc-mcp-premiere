@@ -33,13 +33,9 @@ REQUIRED_CORE_SYMBOLS: tuple[tuple[str, str], ...] = (
     ("dcc_mcp_core.skill", "skill_entry"),
 )
 
-# Lowest core release that publishes every symbol above *and* the `-v2` Install
-# SOP schema artifact this adapter pins in `install_contract`. Measured by
-# installing each release and importing the symbols, not inferred from a
-# changelog: `capture_bootstrap_errors` appears in 0.19.90, `deployment` in
-# 0.20.20, `deployment.validate_install_sop_report` in 0.20.28, and the `-v2`
-# artifact in 0.20.34. Move this with the symbols, never ahead of them.
-MIN_CORE_VERSION = "0.20.34"
+# Supported Core baseline. The v2 Install SOP artifact was introduced in Core
+# 0.20.34; 0.22.2 is the current organization-wide minimum.
+MIN_CORE_VERSION = "0.22.2"
 
 
 class CoreTooOld(RuntimeError):
