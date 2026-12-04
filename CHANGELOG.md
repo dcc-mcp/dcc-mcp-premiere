@@ -2,6 +2,29 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.6.4](https://github.com/dcc-mcp/dcc-mcp-premiere/compare/v0.6.3...v0.6.4) (2026-12-04)
+
+
+### Bug Fixes
+
+* align core baseline and CLI guidance ([096c60d](https://github.com/dcc-mcp/dcc-mcp-premiere/commit/096c60dbbcd2098d4fb6260b1480d6676e352bc2))
+* **ci:** keep legacy Python jobs on supported Ubuntu ([688641d](https://github.com/dcc-mcp/dcc-mcp-premiere/commit/688641d487ac688e808050306bb8fda713ef2961))
+* **ci:** keep Python 3.9 jobs on supported Ubuntu ([25ebac9](https://github.com/dcc-mcp/dcc-mcp-premiere/commit/25ebac9daf05079cc589311a46aef4a1b9ef52e6))
+* require DCC-MCP Core 0.22.2 ([ba2e345](https://github.com/dcc-mcp/dcc-mcp-premiere/commit/ba2e34533a5af4956b0af8c6a293606eb96cefd5))
+
+
+### Documentation
+
+* align agent workflow and branding ([ded5b9c](https://github.com/dcc-mcp/dcc-mcp-premiere/commit/ded5b9c18e7a58a0bad3760e06dc0c4f329f9cb8))
+* align CLI guidance and core baseline ([fccf904](https://github.com/dcc-mcp/dcc-mcp-premiere/commit/fccf9041519576434175040ea70f574e4660b0e8))
+* clarify Premiere install and CLI guidance ([9f1246b](https://github.com/dcc-mcp/dcc-mcp-premiere/commit/9f1246b545b082eeb09ab989f8c83c2e79972969))
+* fix installation guide link ([a6b499f](https://github.com/dcc-mcp/dcc-mcp-premiere/commit/a6b499fb0254b2272a24c1655a12c49a9c5948df))
+* pass approved confirmation to CLI updates ([c938d82](https://github.com/dcc-mcp/dcc-mcp-premiere/commit/c938d822ce3024c7d74bbcaa905fb91853b6cf88))
+* reconcile agent workflow with current main ([cbbd38c](https://github.com/dcc-mcp/dcc-mcp-premiere/commit/cbbd38cd6beffd0a2b3f75b13d3dfcbf3f410d12))
+* refresh the generated DCC-MCP host matrix pointer ([ae69e31](https://github.com/dcc-mcp/dcc-mcp-premiere/commit/ae69e31110c622d731b51627d25ee4731f6e3c81))
+* refresh the generated DCC-MCP host matrix pointer ([74c177e](https://github.com/dcc-mcp/dcc-mcp-premiere/commit/74c177e5ad88f3cc9d636c26788397385e50f55d))
+* refresh the generated DCC-MCP host matrix pointer ([#35](https://github.com/dcc-mcp/dcc-mcp-premiere/issues/35)) ([12bc0ac](https://github.com/dcc-mcp/dcc-mcp-premiere/commit/12bc0acf01c0c1ba2d684f3930fd9dae0b039f44))
+
 ## [0.6.3](https://github.com/dcc-mcp/dcc-mcp-premiere/compare/v0.6.2...v0.6.3) (2026-10-18)
 
 
