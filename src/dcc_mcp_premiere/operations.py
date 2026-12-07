@@ -591,8 +591,21 @@ def get_media_frame_rate(
         return value
 
     try:
-        app_dom = track(dom.root("app"))
-        dom_project = track(app_dom.get("project"))
+        # Pinned adobepy 0.12.0 structured DOM path: module -> static Project
+        # class -> getActiveProject()/getRootItem(). Static casts come from the
+        # same module, mirroring the documented Premiere UXP object model.
+        module = track(dom.root("module"))
+        project_class = track(module.get("Project"))
+        folder_class = track(module.get("FolderItem"))
+        clip_class = track(module.get("ClipProjectItem"))
+        if not isinstance(project_class, DomObject):
+            return _footage_rate_result(
+                "unavailable",
+                reason="dom_project_api_unavailable",
+                project_guid=project_guid,
+                project_item_id=key,
+            )
+        dom_project = track(project_class.call("getActiveProject"))
         if not isinstance(dom_project, DomObject):
             return _footage_rate_result(
                 "unavailable",
@@ -600,7 +613,8 @@ def get_media_frame_rate(
                 project_guid=project_guid,
                 project_item_id=key,
             )
-        root_item = track(dom_project.get("rootItem"))
+        dom_guid = _json_value(dom_project.get("guid"))
+        root_item = track(dom_project.call("getRootItem"))
         if not isinstance(root_item, DomObject):
             return _footage_rate_result(
                 "unavailable",
@@ -627,13 +641,19 @@ def get_media_frame_rate(
                 target = item
                 break
             if depth < 32:
-                is_bin = item.call("isBin")
-                if is_bin:
-                    children = item.get("children") or []
-                    if isinstance(children, (list, tuple)):
-                        queue.extend(
-                            (child, depth + 1) for child in children if isinstance(child, DomObject)
-                        )
+                # Only folders can contain items; the ProjectItem type guard
+                # avoids casting clip/sequence items to FolderItem.
+                item_type = str(item.get("type") or "").upper()
+                if item_type in {"BIN", "ROOT"} and isinstance(folder_class, DomObject):
+                    folder = track(folder_class.call("cast", item))
+                    if isinstance(folder, DomObject):
+                        children = folder.call("getItems") or []
+                        if isinstance(children, (list, tuple)):
+                            queue.extend(
+                                (child, depth + 1)
+                                for child in children
+                                if isinstance(child, DomObject)
+                            )
 
         if target is None:
             if timed_out:
@@ -652,7 +672,10 @@ def get_media_frame_rate(
             )
 
         # Bins and sequences are not source video: refuse before any cast.
-        if target.call("isBin") or target.call("isSequence"):
+        # ProjectItem.type is a ProjectItemType; BIN/ROOT are folders and
+        # SEQUENCE is a sequence. A FolderItem cast succeeds for bins/roots.
+        item_type = str(target.get("type") or "").upper()
+        if item_type in {"BIN", "ROOT", "SEQUENCE"}:
             return _footage_rate_result(
                 "not_applicable",
                 reason="project_item_is_not_media",
@@ -661,9 +684,34 @@ def get_media_frame_rate(
                 scanned=scanned,
                 scan_truncated=bool(queue),
             )
+        if isinstance(folder_class, DomObject):
+            try:
+                folder = track(folder_class.call("cast", target))
+            except (AttributeError, TypeError) as error:
+                return _footage_rate_result(
+                    "unavailable",
+                    reason="unsupported_host_api: " + str(error),
+                    project_guid=project_guid,
+                    project_item_id=key,
+                    scanned=scanned,
+                    scan_truncated=bool(queue),
+                )
+            if isinstance(folder, DomObject):
+                return _footage_rate_result(
+                    "not_applicable",
+                    reason="project_item_is_not_media",
+                    project_guid=project_guid,
+                    project_item_id=key,
+                    scanned=scanned,
+                    scan_truncated=bool(queue),
+                )
 
         try:
-            clip = track(target.call("cast", "ClipProjectItem"))
+            clip = (
+                track(clip_class.call("cast", target))
+                if isinstance(clip_class, DomObject)
+                else None
+            )
         except (AttributeError, TypeError) as error:
             return _footage_rate_result(
                 "unavailable",
@@ -717,7 +765,10 @@ def get_media_frame_rate(
             )
 
         # Re-verify identity and project before accepting the value.
-        if _json_value(project.guid) != project_guid:
+        if (
+            _json_value(project.guid) != project_guid
+            or _json_value(dom_project.get("guid")) != dom_guid
+        ):
             return _footage_rate_result(
                 "unavailable",
                 reason="project_changed_during_read",
