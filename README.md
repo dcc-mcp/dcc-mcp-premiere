@@ -137,6 +137,7 @@ Inspection:
 - `list_sequences`
 - `inspect_sequence`
 - `list_project_items`
+- `get_media_frame_rate`
 - `list_selected_clips`
 - `list_encoder_presets`
 

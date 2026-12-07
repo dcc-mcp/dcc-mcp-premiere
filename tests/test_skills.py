@@ -12,13 +12,14 @@ def test_skill_is_valid_and_exposes_complete_bounded_contract():
 
     text = (SKILL / "tools.yaml").read_text(encoding="utf-8")
     names = set(re.findall(r"^  - name: ([a-z0-9_]+)$", text, flags=re.MULTILINE))
-    assert len(names) == 17
+    assert len(names) == 18
     assert names == {
         "get_status",
         "inspect_project",
         "list_sequences",
         "inspect_sequence",
         "list_project_items",
+        "get_media_frame_rate",
         "list_selected_clips",
         "create_bin",
         "import_media",
@@ -32,15 +33,15 @@ def test_skill_is_valid_and_exposes_complete_bounded_contract():
         "queue_sequence_export",
         "export_frame",
     }
-    assert text.count("additionalProperties: false") == 17
-    assert text.count("affinity: any") == 17
+    assert text.count("additionalProperties: false") == 18
+    assert text.count("affinity: any") == 18
 
 
 def test_skill_scripts_are_typed_entry_points_without_raw_execution():
     manifest = (SKILL / "tools.yaml").read_text(encoding="utf-8")
     combined = ""
     sources = re.findall(r"^    source_file: (.+)$", manifest, flags=re.MULTILINE)
-    assert len(sources) == 17
+    assert len(sources) == 18
     for relative_path in sources:
         source = SKILL / relative_path
         assert source.is_file()

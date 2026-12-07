@@ -6,6 +6,7 @@ import hashlib
 import math
 import os
 import re
+import time
 from collections import deque
 from pathlib import Path
 from typing import Any, Optional, Sequence
@@ -17,6 +18,7 @@ MAX_COMMENT = 4096
 MAX_MEDIA_FILES = 100
 MAX_LIST_RESULTS = 1000
 MAX_SCAN_ITEMS = 10_000
+MAX_FOOTAGE_SCAN_ITEMS = 5_000
 MAX_TRACKS = 128
 MAX_CLIPS = 2000
 MAX_FILE_BYTES = 64 * 1024 * 1024 * 1024
@@ -492,6 +494,272 @@ def list_selected_clips(*, sequence: Any = None, app_factory=Premiere) -> dict[s
         "clip_count": len(clips),
         "truncated": len(clips) > MAX_LIST_RESULTS,
     }
+
+
+def _footage_rate_result(
+    status: str,
+    *,
+    frame_rate: Optional[float] = None,
+    reason: Optional[str] = None,
+    **extra: Any,
+) -> dict[str, Any]:
+    """Build a stable result envelope for the footage interpretation reader."""
+    verified = status == "available" and frame_rate is not None
+    result = {
+        "status": status,
+        "frame_rate": frame_rate,
+        "source": "dom.clip_project_item.footage_interpretation.get_frame_rate"
+        if verified
+        else None,
+        "interpretation_semantics": "footage_interpretation" if verified else None,
+        "reason": reason,
+    }
+    result.update(extra)
+    return result
+
+
+def _validate_footage_rate(value: Any) -> Optional[float]:
+    """Return an exact, finite, positive FPS value, or None when invalid."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    result = float(value)
+    if not math.isfinite(result) or result <= 0:
+        return None
+    return result
+
+
+def get_media_frame_rate(
+    *,
+    project_item_id: Any,
+    scan_limit: int = 5000,
+    app_factory=Premiere,
+    _clock=time.monotonic,
+    _time_budget_secs: float = 10.0,
+) -> dict[str, Any]:
+    """Read Premiere's footage interpretation FPS for one exact project item.
+
+    The value comes only from the native typed DOM read path
+    ``ClipProjectItem.getFootageInterpretation().getFrameRate()``. Sequence
+    timebase, timeline clip duration, and media-file probing are never used.
+    The returned float is preserved exactly; fractional rates are not rounded.
+    """
+    if project_item_id is None or isinstance(project_item_id, bool):
+        raise PremiereOperationError("project_item_id must be a non-empty string or integer")
+    key = str(project_item_id).strip()
+    if not key:
+        raise PremiereOperationError("project_item_id must be a non-empty string or integer")
+    scan_limit = _integer(scan_limit, "scan_limit", 1, MAX_FOOTAGE_SCAN_ITEMS)
+
+    # Import lazily so the typed facade remains the default path when DOM is absent.
+    from adobe.core.dom import DomObject
+    from adobe.core.errors import CapabilityError
+
+    app = _app(app_factory)
+    project = _project(app)
+    project_guid = _json_value(project.guid)
+
+    require_method = getattr(app, "require_method", None)
+    if require_method is not None:
+        try:
+            for method in ("root", "get", "call", "release"):
+                require_method("dom", method)
+        except CapabilityError as error:
+            return _footage_rate_result(
+                "unavailable",
+                reason="dom_capability_unavailable: " + str(error),
+                project_guid=project_guid,
+                project_item_id=key,
+            )
+
+    dom = getattr(app, "dom", None)
+    if dom is None:
+        return _footage_rate_result(
+            "unavailable",
+            reason="dom_namespace_unavailable",
+            project_guid=project_guid,
+            project_item_id=key,
+        )
+
+    tracked: list[Any] = []
+    tracked_ids: set[int] = set()
+    deadline = _clock() + _time_budget_secs
+
+    def track(value: Any) -> Any:
+        if isinstance(value, DomObject) and id(value) not in tracked_ids:
+            tracked_ids.add(id(value))
+            tracked.append(value)
+        return value
+
+    try:
+        app_dom = track(dom.root("app"))
+        dom_project = track(app_dom.get("project"))
+        if not isinstance(dom_project, DomObject):
+            return _footage_rate_result(
+                "unavailable",
+                reason="dom_project_unavailable",
+                project_guid=project_guid,
+                project_item_id=key,
+            )
+        root_item = track(dom_project.get("rootItem"))
+        if not isinstance(root_item, DomObject):
+            return _footage_rate_result(
+                "unavailable",
+                reason="dom_root_item_unavailable",
+                project_guid=project_guid,
+                project_item_id=key,
+            )
+
+        queue: deque[tuple[Any, int]] = deque([(root_item, 0)])
+        scanned = 0
+        target: Optional[Any] = None
+        scan_truncated = False
+        timed_out = False
+
+        while queue and scanned < scan_limit:
+            if _clock() > deadline:
+                timed_out = True
+                break
+            item, depth = queue.popleft()
+            scanned += 1
+            item = track(item)
+            item_id = item.call("getId")
+            if item_id is not None and str(item_id) == key:
+                target = item
+                break
+            if depth < 32:
+                is_bin = item.call("isBin")
+                if is_bin:
+                    children = item.get("children") or []
+                    if isinstance(children, (list, tuple)):
+                        queue.extend(
+                            (child, depth + 1) for child in children if isinstance(child, DomObject)
+                        )
+
+        if target is None:
+            if timed_out:
+                reason = "time_budget_exceeded"
+            elif queue or scanned >= scan_limit:
+                reason = "scan_limit_exceeded"
+            else:
+                reason = "project_item_not_found"
+            return _footage_rate_result(
+                "unavailable",
+                reason=reason,
+                project_guid=project_guid,
+                project_item_id=key,
+                scanned=scanned,
+                scan_truncated=scan_truncated or bool(queue),
+            )
+
+        # Bins and sequences are not source video: refuse before any cast.
+        if target.call("isBin") or target.call("isSequence"):
+            return _footage_rate_result(
+                "not_applicable",
+                reason="project_item_is_not_media",
+                project_guid=project_guid,
+                project_item_id=key,
+                scanned=scanned,
+                scan_truncated=bool(queue),
+            )
+
+        try:
+            clip = track(target.call("cast", "ClipProjectItem"))
+        except (AttributeError, TypeError) as error:
+            return _footage_rate_result(
+                "unavailable",
+                reason="unsupported_host_api: " + str(error),
+                project_guid=project_guid,
+                project_item_id=key,
+                scanned=scanned,
+                scan_truncated=bool(queue),
+            )
+        if not isinstance(clip, DomObject):
+            return _footage_rate_result(
+                "not_applicable",
+                reason="not_a_clip_project_item",
+                project_guid=project_guid,
+                project_item_id=key,
+                scanned=scanned,
+                scan_truncated=bool(queue),
+            )
+
+        try:
+            interpretation = track(clip.call("getFootageInterpretation"))
+            if not isinstance(interpretation, DomObject):
+                return _footage_rate_result(
+                    "unavailable",
+                    reason="footage_interpretation_unavailable",
+                    project_guid=project_guid,
+                    project_item_id=key,
+                    scanned=scanned,
+                    scan_truncated=bool(queue),
+                )
+            raw_rate = interpretation.call("getFrameRate")
+        except (AttributeError, TypeError) as error:
+            return _footage_rate_result(
+                "unavailable",
+                reason="unsupported_host_api: " + str(error),
+                project_guid=project_guid,
+                project_item_id=key,
+                scanned=scanned,
+                scan_truncated=bool(queue),
+            )
+
+        rate = _validate_footage_rate(raw_rate)
+        if rate is None:
+            return _footage_rate_result(
+                "unavailable",
+                reason="invalid_frame_rate",
+                project_guid=project_guid,
+                project_item_id=key,
+                scanned=scanned,
+                scan_truncated=bool(queue),
+            )
+
+        # Re-verify identity and project before accepting the value.
+        if _json_value(project.guid) != project_guid:
+            return _footage_rate_result(
+                "unavailable",
+                reason="project_changed_during_read",
+                project_guid=project_guid,
+                project_item_id=key,
+                scanned=scanned,
+                scan_truncated=bool(queue),
+            )
+        confirm_id = target.call("getId")
+        if confirm_id is None or str(confirm_id) != key:
+            return _footage_rate_result(
+                "unavailable",
+                reason="project_item_changed_during_read",
+                project_guid=project_guid,
+                project_item_id=key,
+                scanned=scanned,
+                scan_truncated=bool(queue),
+            )
+        if _clock() > deadline:
+            return _footage_rate_result(
+                "unavailable",
+                reason="time_budget_exceeded",
+                project_guid=project_guid,
+                project_item_id=key,
+                scanned=scanned,
+                scan_truncated=bool(queue),
+            )
+
+        return _footage_rate_result(
+            "available",
+            frame_rate=rate,
+            project_guid=project_guid,
+            project_item_id=key,
+            scanned=scanned,
+            scan_truncated=bool(queue),
+        )
+    finally:
+        for reference in reversed(tracked):
+            try:
+                dom.release(reference)
+            except Exception:
+                pass
 
 
 def create_bin(
