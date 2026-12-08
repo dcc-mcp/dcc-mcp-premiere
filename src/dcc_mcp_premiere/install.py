@@ -233,6 +233,17 @@ def resolve_host(value: Optional[Path]) -> HostInstall:
     raise InstallFailure(INSTALL_EXIT_PREFLIGHT, "host", reason)
 
 
+def _venv_safe_python_path(value: str | Path) -> Path:
+    """Return an absolute interpreter path without following venv symlinks.
+
+    ``Path.resolve()`` follows the ``python`` symlink inside a virtual
+    environment (created by ``uv venv`` or a standard POSIX venv) to the base
+    interpreter and drops access to that venv's site-packages. Lexical
+    normalization with ``os.path.abspath`` keeps the path inside the venv.
+    """
+    return Path(os.path.normpath(os.path.abspath(os.path.expanduser(str(value)))))
+
+
 def _resolve_python(value: Optional[Path]) -> tuple[Path, str]:
     source = "running-interpreter"
     selected = value
@@ -241,7 +252,7 @@ def _resolve_python(value: Optional[Path]) -> tuple[Path, str]:
     elif os.getenv("DCC_MCP_INSTALL_PYTHON"):
         selected = Path(os.environ["DCC_MCP_INSTALL_PYTHON"])
         source = "environment"
-    path = (selected or Path(sys.executable)).expanduser().resolve()
+    path = _venv_safe_python_path(selected or Path(sys.executable))
     if not path.is_file():
         raise InstallFailure(
             INSTALL_EXIT_PREFLIGHT, "python", f"Python interpreter not found: {path}"
