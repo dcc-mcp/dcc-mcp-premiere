@@ -528,6 +528,34 @@ def _validate_footage_rate(value: Any) -> Optional[float]:
     return result
 
 
+def _footage_item_type(value: Any) -> str:
+    """Normalize ProjectItem.type for the string-based host representations."""
+    if value is None or isinstance(value, bool):
+        return ""
+    return str(value).strip().upper()
+
+
+def _try_folder_cast(item: Any, folder_class: Any, dom_object_type: Any, track: Any) -> Any:
+    """Return a FolderItem for a bin/root, or None for any other item type.
+
+    Premiere 25.6 reports ProjectItem.type as a number, so the string names of
+    ProjectItemType (documented from 27.0) cannot be the sole traversal guard.
+    A successful cast is representation-independent and also rejects bins for
+    the footage read. Unsupported/missing cast APIs leave the item untouched.
+    """
+    if not isinstance(folder_class, dom_object_type):
+        return None
+    try:
+        folder = folder_class.call("cast", item)
+    except Exception:
+        # A cast rejection is the expected outcome for clips/sequences and
+        # may surface as a host-script error depending on the bridge version.
+        return None
+    if isinstance(folder, dom_object_type):
+        return track(folder)
+    return None
+
+
 def get_media_frame_rate(
     *,
     project_item_id: Any,
@@ -614,6 +642,16 @@ def get_media_frame_rate(
                 project_item_id=key,
             )
         dom_guid = _json_value(dom_project.get("guid"))
+        # The facade and DOM projects must identify the same active project;
+        # otherwise a switch between the two acquisitions would attach the
+        # wrong GUID to the returned rate.
+        if project_guid is None or dom_guid is None or project_guid != dom_guid:
+            return _footage_rate_result(
+                "unavailable",
+                reason="project_changed_during_read",
+                project_guid=project_guid,
+                project_item_id=key,
+            )
         root_item = track(dom_project.call("getRootItem"))
         if not isinstance(root_item, DomObject):
             return _footage_rate_result(
@@ -626,8 +664,22 @@ def get_media_frame_rate(
         queue: deque[tuple[Any, int]] = deque([(root_item, 0)])
         scanned = 0
         target: Optional[Any] = None
-        scan_truncated = False
         timed_out = False
+        depth_limited = False
+
+        # Track every child as soon as it is acquired so an early match, a
+        # scan limit or a timeout cannot leave a bridge reference unreleased.
+        def enqueue_children(children: Any, depth: int) -> None:
+            nonlocal depth_limited
+            if not isinstance(children, (list, tuple)):
+                return
+            for child in children:
+                if isinstance(child, DomObject):
+                    track(child)
+                    if depth < 32:
+                        queue.append((child, depth + 1))
+                    else:
+                        depth_limited = True
 
         while queue and scanned < scan_limit:
             if _clock() > deadline:
@@ -640,26 +692,20 @@ def get_media_frame_rate(
             if item_id is not None and str(item_id) == key:
                 target = item
                 break
-            if depth < 32:
-                # Only folders can contain items; the ProjectItem type guard
-                # avoids casting clip/sequence items to FolderItem.
-                item_type = str(item.get("type") or "").upper()
-                if item_type in {"BIN", "ROOT"} and isinstance(folder_class, DomObject):
-                    folder = track(folder_class.call("cast", item))
-                    if isinstance(folder, DomObject):
-                        children = folder.call("getItems") or []
-                        if isinstance(children, (list, tuple)):
-                            queue.extend(
-                                (child, depth + 1)
-                                for child in children
-                                if isinstance(child, DomObject)
-                            )
+            # A native FolderItem cast recognizes bins/roots across Premiere
+            # versions (25.6 reports ProjectItem.type as a number). It keeps
+            # clips and sequences out of the folder cast path.
+            folder = _try_folder_cast(item, folder_class, DomObject, track)
+            if folder is not None:
+                enqueue_children(folder.call("getItems"), depth)
 
         if target is None:
             if timed_out:
                 reason = "time_budget_exceeded"
-            elif queue or scanned >= scan_limit:
+            elif queue:
                 reason = "scan_limit_exceeded"
+            elif depth_limited:
+                reason = "depth_limit_exceeded"
             else:
                 reason = "project_item_not_found"
             return _footage_rate_result(
@@ -668,13 +714,13 @@ def get_media_frame_rate(
                 project_guid=project_guid,
                 project_item_id=key,
                 scanned=scanned,
-                scan_truncated=scan_truncated or bool(queue),
+                scan_truncated=bool(queue) or depth_limited,
             )
 
-        # Bins and sequences are not source video: refuse before any cast.
-        # ProjectItem.type is a ProjectItemType; BIN/ROOT are folders and
-        # SEQUENCE is a sequence. A FolderItem cast succeeds for bins/roots.
-        item_type = str(target.get("type") or "").upper()
+        # Bins and sequences are not source video. The named type constants
+        # only exist from Premiere 27.0, so the string check is a fast path and
+        # the native FolderItem cast confirms folders on 25.6 numeric types.
+        item_type = _footage_item_type(target.get("type"))
         if item_type in {"BIN", "ROOT", "SEQUENCE"}:
             return _footage_rate_result(
                 "not_applicable",
@@ -684,34 +730,27 @@ def get_media_frame_rate(
                 scanned=scanned,
                 scan_truncated=bool(queue),
             )
-        if isinstance(folder_class, DomObject):
-            try:
-                folder = track(folder_class.call("cast", target))
-            except (AttributeError, TypeError) as error:
-                return _footage_rate_result(
-                    "unavailable",
-                    reason="unsupported_host_api: " + str(error),
-                    project_guid=project_guid,
-                    project_item_id=key,
-                    scanned=scanned,
-                    scan_truncated=bool(queue),
-                )
-            if isinstance(folder, DomObject):
-                return _footage_rate_result(
-                    "not_applicable",
-                    reason="project_item_is_not_media",
-                    project_guid=project_guid,
-                    project_item_id=key,
-                    scanned=scanned,
-                    scan_truncated=bool(queue),
-                )
-
-        try:
-            clip = (
-                track(clip_class.call("cast", target))
-                if isinstance(clip_class, DomObject)
-                else None
+        if _try_folder_cast(target, folder_class, DomObject, track) is not None:
+            return _footage_rate_result(
+                "not_applicable",
+                reason="project_item_is_not_media",
+                project_guid=project_guid,
+                project_item_id=key,
+                scanned=scanned,
+                scan_truncated=bool(queue),
             )
+
+        if not isinstance(clip_class, DomObject):
+            return _footage_rate_result(
+                "unavailable",
+                reason="dom_clip_api_unavailable",
+                project_guid=project_guid,
+                project_item_id=key,
+                scanned=scanned,
+                scan_truncated=bool(queue),
+            )
+        try:
+            clip = track(clip_class.call("cast", target))
         except (AttributeError, TypeError) as error:
             return _footage_rate_result(
                 "unavailable",
@@ -725,6 +764,30 @@ def get_media_frame_rate(
             return _footage_rate_result(
                 "not_applicable",
                 reason="not_a_clip_project_item",
+                project_guid=project_guid,
+                project_item_id=key,
+                scanned=scanned,
+                scan_truncated=bool(queue),
+            )
+
+        # Sequences are clip project items in the UXP object model, so the
+        # type guard alone cannot exclude them. Ask the native API before any
+        # footage interpretation read.
+        try:
+            is_sequence = clip.call("isSequence")
+        except Exception as error:
+            return _footage_rate_result(
+                "unavailable",
+                reason="unsupported_host_api: " + str(error),
+                project_guid=project_guid,
+                project_item_id=key,
+                scanned=scanned,
+                scan_truncated=bool(queue),
+            )
+        if is_sequence:
+            return _footage_rate_result(
+                "not_applicable",
+                reason="project_item_is_not_media",
                 project_guid=project_guid,
                 project_item_id=key,
                 scanned=scanned,
@@ -764,10 +827,23 @@ def get_media_frame_rate(
                 scan_truncated=bool(queue),
             )
 
-        # Re-verify identity and project before accepting the value.
+        # Reacquire the active project before accepting the rate. Retained
+        # handles can still identify the old project while a different project
+        # is now active, so only a fresh facade + DOM pair is authoritative.
+        try:
+            active_project = _project(app)
+            refreshed_dom_project = track(project_class.call("getActiveProject"))
+            refreshed_guid = (
+                _json_value(refreshed_dom_project.get("guid"))
+                if isinstance(refreshed_dom_project, DomObject)
+                else None
+            )
+        except PremiereOperationError:
+            active_project, refreshed_guid = None, None
         if (
-            _json_value(project.guid) != project_guid
-            or _json_value(dom_project.get("guid")) != dom_guid
+            active_project is None
+            or _json_value(active_project.guid) != project_guid
+            or refreshed_guid != dom_guid
         ):
             return _footage_rate_result(
                 "unavailable",

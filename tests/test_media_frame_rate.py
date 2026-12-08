@@ -3,8 +3,10 @@
 The doubles mirror pinned adobepy 0.12.0 structured DOM access: the ``module``
 root exposes static classes (``Project``, ``FolderItem``, ``ClipProjectItem``),
 the active project comes from ``Project.getActiveProject()``, bins are reached
-with ``FolderItem.cast()`` / ``getItems()``, and footage is cast with the
-static ``ClipProjectItem.cast(projectItem)``.
+with ``FolderItem.cast()`` / ``getItems()``, and footage is cast with the static
+``ClipProjectItem.cast(projectItem)``. Both the string type names from newer
+hosts and the numeric ``ProjectItem.type`` reported by Premiere 25.6 are
+covered.
 """
 
 from __future__ import annotations
@@ -47,19 +49,24 @@ class FakeNamespace:
 
 
 class FakeDom:
-    def __init__(self, *, project_guid="guid-1", release_error=False):
+    """DOM fixture; ``folder_types`` may use string or numeric host values."""
+
+    def __init__(self, *, project_guid="guid-1", release_error=False, folder_types=None):
         self.release_error = release_error
         self.released = []
         self.namespace = FakeNamespace(self)
         self.node_by_key = {}
-        self.root_item = self.node("root", "ROOT")
+        self.folder_types = set(folder_types) if folder_types is not None else {"BIN", "ROOT"}
+        self.bin_items = {}
+        self.folder_nodes = {}
+        self.root_item = self.node("root", next(iter(self.folder_types)))
         self.root_item.methods["getId"] = lambda: "root"
 
         self.project = self.node("project")
         self.project.properties["guid"] = project_guid
         self.project.methods["getRootItem"] = self.root_item
         self.project_class = self.node("project-class")
-        self.project_class.methods["getActiveProject"] = self.project
+        self.project_class.methods["getActiveProject"] = self.active_project
         self.folder_class = self.node("folder-class")
         self.clip_class = self.node("clip-class")
         self.module = self.node("module-node")
@@ -71,6 +78,10 @@ class FakeDom:
             self.module.properties[name] = value
         self.folder_class.methods["cast"] = self._folder_cast
         self.clip_class.methods["cast"] = self._clip_cast
+        self.active_project_result = self.project
+
+    def active_project(self):
+        return self.active_project_result
 
     def node(self, name, item_type=None):
         node = FakeNode(self, name)
@@ -79,7 +90,16 @@ class FakeDom:
         return node
 
     def item(
-        self, name, item_id, *, item_type="CLIP", rate=None, rate_error=None, id_sequence=None
+        self,
+        name,
+        item_id,
+        *,
+        item_type="CLIP",
+        rate=None,
+        rate_error=None,
+        id_sequence=None,
+        is_clip=None,
+        is_sequence=False,
     ):
         ids = list(id_sequence) if id_sequence is not None else [item_id]
 
@@ -89,7 +109,8 @@ class FakeDom:
         item = self.node(f"item-{name}", item_type)
         item.methods["getId"] = get_id
         self.node_by_key[item.reference] = item
-        if item_type == "CLIP":
+        clip_wanted = item_type == "CLIP" if is_clip is None else is_clip
+        if clip_wanted:
             interp = self.node(f"interp-{name}")
             if rate_error is not None:
 
@@ -101,23 +122,38 @@ class FakeDom:
                 interp.methods["getFrameRate"] = rate
             clip = self.node(f"clip-{name}")
             clip.methods["getFootageInterpretation"] = interp
+            clip.methods["isSequence"] = is_sequence
             self.clip_payload = getattr(self, "clip_payload", {})
             self.clip_payload[item] = clip
+        return item
+
+    def bin(self, name, bin_id, *, item_type="BIN"):
+        item = self.node(f"bin-{name}", item_type)
+        item.methods["getId"] = lambda: bin_id
+        self.node_by_key[item.reference] = item
         return item
 
     def add_to_root(self, items):
         self.root_item.methods["getItems"] = lambda: list(items)
 
+    def add_to_bin(self, bin_item, items):
+        self.bin_items[bin_item.reference] = list(items)
+
     def _folder_cast(self, project_item):
-        if project_item is self.root_item or project_item.properties.get("type") in ("BIN", "ROOT"):
-            folder = self.node(f"folder-of-{project_item.reference}", "BIN")
-            folder.methods["getItems"] = lambda: (
-                list(self.root_item.methods.get("getItems", lambda: [])())
-                if project_item is self.root_item
-                else []
-            )
-            return folder
-        return None
+        item_type = project_item.properties.get("type")
+        if project_item is not self.root_item and item_type not in self.folder_types:
+            return None
+        key = project_item.reference
+        if key not in self.folder_nodes:
+            folder = self.node(f"folder-of-{key}", next(iter(self.folder_types)))
+            if project_item is self.root_item:
+                folder.methods["getItems"] = lambda: list(
+                    self.root_item.methods.get("getItems", lambda: [])()
+                )
+            else:
+                folder.methods["getItems"] = lambda: list(self.bin_items.get(key, []))
+            self.folder_nodes[key] = folder
+        return self.folder_nodes[key]
 
     def _clip_cast(self, project_item):
         if getattr(self, "clip_cast_error", None) is not None:
@@ -154,6 +190,24 @@ class FakeApp:
 def make_app(dom, *, capability_error=None):
     app = FakeApp(dom, capability_error=capability_error)
     return app, lambda: app
+
+
+class SwitchingApp:
+    """Facade exposes different projects across the two read phases."""
+
+    def __init__(self, dom, guids):
+        self.dom = dom
+        self.guids = list(guids)
+        self.reads = 0
+
+    @property
+    def project(self):
+        index = min(self.reads, len(self.guids) - 1)
+        self.reads += 1
+        return SimpleNamespace(guid=self.guids[index])
+
+    def require_method(self, _namespace, _method):
+        return None
 
 
 def test_reads_exact_fractional_footage_interpretation_rate():
@@ -224,6 +278,7 @@ def test_missing_id_and_bad_arguments_are_never_reported_as_success():
     missing = operations.get_media_frame_rate(project_item_id="missing", app_factory=factory)
     assert missing["status"] == "unavailable"
     assert missing["reason"] == "project_item_not_found"
+    assert missing["scan_truncated"] is False
 
     with pytest.raises(PremiereOperationError, match="project_item_id"):
         operations.get_media_frame_rate(project_item_id="", app_factory=factory)
@@ -252,6 +307,88 @@ def test_scan_limit_and_time_budget_prevent_false_success():
     assert timed["reason"] == "time_budget_exceeded"
 
 
+def test_exact_scan_limit_complete_tree_is_not_reported_as_overflow():
+    dom = FakeDom()
+    # Three items total (root + two children), all scanned with scan_limit=3.
+    items = [dom.item(str(i), f"item-{i}", rate=24) for i in range(2)]
+    dom.add_to_root(items)
+    _app, factory = make_app(dom)
+
+    result = operations.get_media_frame_rate(
+        project_item_id="absent", scan_limit=3, app_factory=factory
+    )
+    assert result["reason"] == "project_item_not_found"
+    assert result["scan_truncated"] is False
+
+
+def test_depth_limit_is_reported_instead_of_not_found():
+    dom = FakeDom()
+    # 35 nested bins: children of the bin at depth 32 cannot be traversed.
+    bins = [dom.bin(str(i), f"bin-{i}") for i in range(35)]
+    dom.add_to_root([bins[0]])
+    for parent, child in zip(bins, bins[1:]):
+        dom.add_to_bin(parent, [child])
+    hidden = dom.item("hidden", "target", rate=24)
+    dom.add_to_bin(bins[-1], [hidden])
+    _app, factory = make_app(dom)
+
+    result = operations.get_media_frame_rate(project_item_id="target", app_factory=factory)
+    assert result["status"] == "unavailable"
+    assert result["reason"] == "depth_limit_exceeded"
+    assert result["scan_truncated"] is True
+
+
+def test_unvisited_children_are_released_on_early_match():
+    dom = FakeDom()
+    matched = dom.item("a", "item-a", rate=24)
+    unvisited = dom.item("b", "item-b", rate=24)
+    dom.add_to_root([matched, unvisited])
+    _app, factory = make_app(dom)
+
+    result = operations.get_media_frame_rate(project_item_id="item-a", app_factory=factory)
+    assert result["status"] == "available"
+    assert unvisited.reference in dom.released
+    assert len(dom.released) == len(set(dom.released))
+
+
+def test_numeric_item_types_from_premiere_25_6_traverse_and_classify():
+    # Premiere 25.6 reports ProjectItem.type as a number; the named
+    # ProjectItemType constants only exist from 27.0.
+    dom = FakeDom(folder_types={0, 1})
+    bin_item = dom.bin("numeric-bin", "bin-1", item_type=1)
+    media = dom.item("media", "media-1", item_type=2, rate=23.976023976023978, is_clip=True)
+    nested_bin = dom.bin("nested", "bin-2", item_type=1)
+    sequence = dom.item("seq", "seq-1", item_type=2, is_clip=True, is_sequence=True, rate=29.97)
+    dom.add_to_root([bin_item, sequence])
+    dom.add_to_bin(bin_item, [nested_bin, media])
+    _app, factory = make_app(dom)
+
+    found = operations.get_media_frame_rate(project_item_id="media-1", app_factory=factory)
+    assert found["status"] == "available"
+    assert found["frame_rate"] == 23.976023976023978
+
+    bin_result = operations.get_media_frame_rate(project_item_id="bin-1", app_factory=factory)
+    assert bin_result["status"] == "not_applicable"
+    assert bin_result["reason"] == "project_item_is_not_media"
+
+    seq_result = operations.get_media_frame_rate(project_item_id="seq-1", app_factory=factory)
+    assert seq_result["status"] == "not_applicable"
+    assert seq_result["reason"] == "project_item_is_not_media"
+    assert ("call", "getFootageInterpretation", ()) not in dom.clip_payload[sequence].calls
+
+
+def test_sequence_clip_is_rejected_before_footage_read():
+    dom = FakeDom()
+    sequence = dom.item("seq", "seq-1", rate=29.97, is_sequence=True)
+    dom.add_to_root([sequence])
+    _app, factory = make_app(dom)
+
+    result = operations.get_media_frame_rate(project_item_id="seq-1", app_factory=factory)
+    assert result["status"] == "not_applicable"
+    assert result["reason"] == "project_item_is_not_media"
+    assert ("call", "getFootageInterpretation", ()) not in dom.clip_payload[sequence].calls
+
+
 def test_item_change_during_read_rejects_success():
     dom = FakeDom()
     item = dom.item("x", "item-1", rate=24, id_sequence=["item-1", "other-item"])
@@ -261,6 +398,53 @@ def test_item_change_during_read_rejects_success():
     changed = operations.get_media_frame_rate(project_item_id="item-1", app_factory=factory)
     assert changed["status"] == "unavailable"
     assert changed["reason"] == "project_item_changed_during_read"
+
+
+def test_absent_clip_api_reports_unavailable_not_not_applicable():
+    dom = FakeDom()
+    item = dom.item("x", "item-1", rate=24)
+    dom.add_to_root([item])
+    del dom.module.properties["ClipProjectItem"]
+    _app, factory = make_app(dom)
+
+    result = operations.get_media_frame_rate(project_item_id="item-1", app_factory=factory)
+    assert result["status"] == "unavailable"
+    assert result["reason"] == "dom_clip_api_unavailable"
+
+
+def test_project_switch_during_read_rejects_success():
+    dom = FakeDom()
+    item = dom.item("x", "item-1", rate=24)
+    dom.add_to_root([item])
+
+    switched = dom.node("project-switched")
+    switched.properties["guid"] = "guid-2"
+    switched.methods["getRootItem"] = dom.root_item
+    calls = {"count": 0}
+
+    def reacquired():
+        calls["count"] += 1
+        return dom.project if calls["count"] == 1 else switched
+
+    dom.project_class.methods["getActiveProject"] = reacquired
+    app = SwitchingApp(dom, ["guid-1", "guid-2"])
+
+    result = operations.get_media_frame_rate(project_item_id="item-1", app_factory=lambda: app)
+    assert result["status"] == "unavailable"
+    assert result["reason"] == "project_changed_during_read"
+    assert result["frame_rate"] is None
+
+
+def test_initial_facade_and_dom_project_mismatch_rejects_success():
+    dom = FakeDom()
+    item = dom.item("x", "item-1", rate=24)
+    dom.add_to_root([item])
+    app, factory = make_app(dom)
+    app.project = SimpleNamespace(guid="guid-2")
+
+    result = operations.get_media_frame_rate(project_item_id="item-1", app_factory=factory)
+    assert result["status"] == "unavailable"
+    assert result["reason"] == "project_changed_during_read"
 
 
 def test_missing_dom_capability_and_api_failures_are_explicit():
