@@ -534,6 +534,47 @@ def test_sdk_timeout_from_frame_rate_is_tagged_unavailable_not_generic_error():
     assert payload["context"]["reason"].startswith("sdk_error:")
 
 
+def test_is_sequence_timeout_is_sdk_error_not_unsupported_host_api():
+    from adobe.core.errors import TimeoutError as DomTimeoutError
+
+    dom = FakeDom()
+    item = dom.item("x", "item-1", rate=24)
+    clip = dom.clip_payload[item]
+
+    def failing_is_sequence():
+        raise DomTimeoutError("isSequence timed out")
+
+    clip.methods["isSequence"] = failing_is_sequence
+    dom.add_to_root([item])
+    _app, factory = make_app(dom)
+
+    result = operations.get_media_frame_rate(project_item_id="item-1", app_factory=factory)
+    assert result["status"] == "unavailable"
+    assert result["reason"].startswith("sdk_error:")
+    assert "isSequence timed out" in result["reason"]
+    assert "unsupported_host_api" not in result["reason"]
+    assert result["frame_rate"] is None
+
+
+def test_is_sequence_api_support_failure_is_still_unsupported_host_api():
+    dom = FakeDom()
+    item = dom.item("x", "item-1", rate=24)
+    clip = dom.clip_payload[item]
+
+    def unsupported_is_sequence():
+        raise TypeError("isSequence is not a function")
+
+    clip.methods["isSequence"] = unsupported_is_sequence
+    dom.add_to_root([item])
+    _app, factory = make_app(dom)
+
+    result = operations.get_media_frame_rate(project_item_id="item-1", app_factory=factory)
+    assert result["status"] == "unavailable"
+    assert "unsupported_host_api" in result["reason"]
+    assert "isSequence is not a function" in result["reason"]
+    assert result["frame_rate"] is None
+
+
 def test_dom_references_are_always_released_even_on_failure():
     dom = FakeDom(release_error=True)
     item = dom.item("x", "item-1", rate=None)

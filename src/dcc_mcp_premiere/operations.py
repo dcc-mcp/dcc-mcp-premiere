@@ -861,9 +861,12 @@ def get_media_frame_rate(
         # Sequences are clip project items in the UXP object model, so the
         # type guard alone cannot exclude them. Ask the native API before any
         # footage interpretation read.
+        # Only treat a missing/incompatible API as unsupported. SDK timeouts
+        # and transport failures must reach the outer handler so they are
+        # classified as sdk_error, matching getFrameRate and the cast paths.
         try:
             is_sequence = clip.call("isSequence")
-        except Exception as error:
+        except (AttributeError, TypeError) as error:
             return _footage_rate_result(
                 "unavailable",
                 reason="unsupported_host_api: " + str(error),
