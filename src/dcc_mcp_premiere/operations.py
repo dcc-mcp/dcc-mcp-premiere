@@ -637,6 +637,9 @@ def get_media_frame_rate(
     tracked_ids: set[int] = set()
     deadline = _clock() + _time_budget_secs
     depth_limited = False
+    cast_failed = False
+    queue: deque[tuple[Any, int]] = deque()
+    scanned = 0
 
     def track(value: Any) -> Any:
         if isinstance(value, DomObject) and id(value) not in tracked_ids:
@@ -645,8 +648,18 @@ def get_media_frame_rate(
         return value
 
     def truncated() -> bool:
-        """A scan omitted work if the queue is non-empty or a child was skipped."""
-        return bool(queue) or depth_limited
+        """A scan omitted work if anything was left unread, including a failed cast."""
+        return bool(queue) or depth_limited or cast_failed
+
+    def release_tracked() -> None:
+        # Idempotent: refs released before the final budget check must not be
+        # released a second time by the enclosing finally block.
+        while tracked:
+            reference = tracked.pop()
+            try:
+                dom.release(reference)
+            except Exception:
+                pass
 
     try:
         # Pinned adobepy 0.12.0 structured DOM path: module -> static Project
@@ -703,11 +716,8 @@ def get_media_frame_rate(
                 project_guid=project_guid,
                 project_item_id=key,
             )
-        queue: deque[tuple[Any, int]] = deque()
-        scanned = 0
         target: Optional[Any] = None
         timed_out = False
-        cast_failed = False
 
         # Track every child as soon as it is acquired so an early match, a
         # scan limit or a timeout cannot leave a bridge reference unreleased.
@@ -768,7 +778,7 @@ def get_media_frame_rate(
                 project_guid=project_guid,
                 project_item_id=key,
                 scanned=scanned,
-                scan_truncated=bool(queue) or depth_limited,
+                scan_truncated=truncated(),
             )
 
         # Bins and sequences are not source video. The named type constants
@@ -941,6 +951,10 @@ def get_media_frame_rate(
                 scanned=scanned,
                 scan_truncated=truncated(),
             )
+
+        # Release bridge references before the final budget check so that
+        # cleanup time is counted against the same deadline as the scan.
+        release_tracked()
         if _clock() > deadline:
             return _footage_rate_result(
                 "unavailable",
@@ -959,12 +973,24 @@ def get_media_frame_rate(
             scanned=scanned,
             scan_truncated=truncated(),
         )
+    except (AdobePythonError, TimeoutError) as error:
+        # SDK failures from getFrameRate/getItems/getId and other typed DOM
+        # calls must surface as a tagged unavailable result, not leak into
+        # skill_support's generic exception path. Both SDK TimeoutError
+        # (an AdobePythonError subclass) and a bridge-level builtin TimeoutError
+        # are covered. The specialized folder_cast_failed /
+        # project_refresh_failed handlers above return before reaching this
+        # handler and keep their distinct reasons.
+        return _footage_rate_result(
+            "unavailable",
+            reason="sdk_error: " + str(error),
+            project_guid=project_guid,
+            project_item_id=key,
+            scanned=scanned,
+            scan_truncated=truncated(),
+        )
     finally:
-        for reference in reversed(tracked):
-            try:
-                dom.release(reference)
-            except Exception:
-                pass
+        release_tracked()
 
 
 def create_bin(

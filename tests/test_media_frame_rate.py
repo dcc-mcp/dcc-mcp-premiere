@@ -336,15 +336,17 @@ def test_scan_limit_and_time_budget_prevent_false_success():
 
 def test_exact_scan_limit_complete_tree_is_not_reported_as_overflow():
     dom = FakeDom()
-    # Three items total (root + two children), all scanned with scan_limit=3.
+    # Two children, both scanned with scan_limit=2: scanned == scan_limit but
+    # the queue is empty, so this is a complete search, not an overflow.
     items = [dom.item(str(i), f"item-{i}", rate=24) for i in range(2)]
     dom.add_to_root(items)
     _app, factory = make_app(dom)
 
     result = operations.get_media_frame_rate(
-        project_item_id="absent", scan_limit=3, app_factory=factory
+        project_item_id="absent", scan_limit=2, app_factory=factory
     )
     assert result["reason"] == "project_item_not_found"
+    assert result["scanned"] == 2
     assert result["scan_truncated"] is False
 
 
@@ -501,6 +503,37 @@ def test_missing_dom_capability_and_api_failures_are_explicit():
     assert "unsupported_host_api" in result["reason"]
 
 
+def test_sdk_timeout_from_frame_rate_is_tagged_unavailable_not_generic_error():
+    from adobe.core.errors import TimeoutError as DomTimeoutError
+
+    dom = FakeDom()
+    item = dom.item("x", "item-1", rate=None, rate_error=DomTimeoutError("getFrameRate timed out"))
+    dom.add_to_root([item])
+    _app, factory = make_app(dom)
+
+    # The SDK error must be caught inside the operation and returned as a
+    # tagged result; skill_support.invoke must not see a generic exception.
+    result = operations.get_media_frame_rate(project_item_id="item-1", app_factory=factory)
+    assert result["status"] == "unavailable"
+    assert result["reason"].startswith("sdk_error:")
+    assert "getFrameRate timed out" in result["reason"]
+    assert result["frame_rate"] is None
+
+    # The tool entry point also surfaces a structured success payload, not the
+    # generic exception response that skill_support uses for escaped errors.
+    from dcc_mcp_premiere.skill_support import invoke
+
+    payload = invoke(
+        "getFrameRate SDK failure",
+        operations.get_media_frame_rate,
+        project_item_id="item-1",
+        app_factory=factory,
+    )
+    assert payload["success"] is True
+    assert payload["context"]["status"] == "unavailable"
+    assert payload["context"]["reason"].startswith("sdk_error:")
+
+
 def test_dom_references_are_always_released_even_on_failure():
     dom = FakeDom(release_error=True)
     item = dom.item("x", "item-1", rate=None)
@@ -552,14 +585,17 @@ def test_folder_cast_transport_failure_is_not_reported_as_not_found():
 
     dom = FakeDom()
     bin_item = dom.bin("b", "bin-1")
+    # The target lives only inside the bin. The bin's cast fails with an SDK
+    # timeout, exercising the traversal error handler: the target is never
+    # reached, so this must be an incomplete scan, not "not found".
     hidden = dom.item("x", "item-1", rate=24)
-    dom.add_to_root([bin_item, hidden])
+    dom.add_to_root([bin_item])
     dom.add_to_bin(bin_item, [hidden])
 
     original_cast = dom._folder_cast
 
     def failing_cast(project_item):
-        if project_item is hidden:
+        if project_item is bin_item:
             raise DomTimeoutError("cast timed out")
         return original_cast(project_item)
 
@@ -570,6 +606,7 @@ def test_folder_cast_transport_failure_is_not_reported_as_not_found():
     assert result["status"] == "unavailable"
     assert result["reason"].startswith("folder_cast_failed")
     assert result["frame_rate"] is None
+    assert result["scan_truncated"] is True
 
 
 def test_root_children_do_not_consume_scan_budget():
@@ -618,6 +655,36 @@ def test_deadline_expiry_after_last_scan_is_not_reported_as_not_found():
     )
     assert result["status"] == "unavailable"
     assert result["reason"] == "time_budget_exceeded"
+
+
+def test_cleanup_time_counts_against_the_time_budget():
+    dom = FakeDom()
+    item = dom.item("x", "item-1", rate=24)
+    dom.add_to_root([item])
+    _app, factory = make_app(dom)
+
+    now = {"tick": 0.0}
+
+    def clock():
+        now["tick"] += 1.0
+        return now["tick"]
+
+    original_release = dom.release
+
+    def slow_release(reference):
+        # Advance the clock well past the 10 s budget during cleanup.
+        now["tick"] += 20.0
+        return original_release(reference)
+
+    dom.release = slow_release
+    result = operations.get_media_frame_rate(
+        project_item_id="item-1", app_factory=factory, _clock=clock
+    )
+    # A rate read that only finishes because release consumed the remaining
+    # budget must not be reported as available.
+    assert result["status"] == "unavailable"
+    assert result["reason"] == "time_budget_exceeded"
+    assert result["frame_rate"] is None
 
 
 def test_failed_project_refresh_reports_unavailable_not_cached_rate():
