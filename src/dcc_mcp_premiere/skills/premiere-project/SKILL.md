@@ -52,6 +52,10 @@ path for acquiring and generating a bridge.
 
 1. Call `get_status`, then `inspect_project`.
 2. Use `list_project_items` and `list_sequences` to resolve stable IDs.
+   For a media clip, `get_media_frame_rate` reads Premiere's native footage
+   interpretation frame rate by exact project item ID, preserving fractional
+   values; it reports `unavailable` / `not_applicable` instead of substituting
+   sequence timebase, clip duration, or file-probed frame rates.
 3. Use `create_bin`, `import_media`, or `create_sequence` as needed.
 4. Use `insert_project_item` for a ripple edit or
    `overwrite_project_item` only when replacing timeline content is intended.

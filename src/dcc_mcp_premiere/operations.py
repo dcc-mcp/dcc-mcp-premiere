@@ -6,10 +6,12 @@ import hashlib
 import math
 import os
 import re
+import time
 from collections import deque
 from pathlib import Path
 from typing import Any, Optional, Sequence
 
+from adobe.core.errors import AdobePythonError, HostScriptError
 from adobe.premiere import Premiere
 
 MAX_TEXT = 512
@@ -17,6 +19,7 @@ MAX_COMMENT = 4096
 MAX_MEDIA_FILES = 100
 MAX_LIST_RESULTS = 1000
 MAX_SCAN_ITEMS = 10_000
+MAX_FOOTAGE_SCAN_ITEMS = 5_000
 MAX_TRACKS = 128
 MAX_CLIPS = 2000
 MAX_FILE_BYTES = 64 * 1024 * 1024 * 1024
@@ -492,6 +495,518 @@ def list_selected_clips(*, sequence: Any = None, app_factory=Premiere) -> dict[s
         "clip_count": len(clips),
         "truncated": len(clips) > MAX_LIST_RESULTS,
     }
+
+
+def _footage_rate_result(
+    status: str,
+    *,
+    frame_rate: Optional[float] = None,
+    reason: Optional[str] = None,
+    **extra: Any,
+) -> dict[str, Any]:
+    """Build a stable result envelope for the footage interpretation reader."""
+    verified = status == "available" and frame_rate is not None
+    result = {
+        "status": status,
+        "frame_rate": frame_rate,
+        "source": "dom.clip_project_item.footage_interpretation.get_frame_rate"
+        if verified
+        else None,
+        "interpretation_semantics": "footage_interpretation" if verified else None,
+        "reason": reason,
+    }
+    result.update(extra)
+    return result
+
+
+def _validate_footage_rate(value: Any) -> Optional[float]:
+    """Return an exact, finite, positive FPS value, or None when invalid."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    result = float(value)
+    if not math.isfinite(result) or result <= 0:
+        return None
+    return result
+
+
+def _footage_item_type(value: Any) -> str:
+    """Normalize ProjectItem.type for the string-based host representations."""
+    if value is None or isinstance(value, bool):
+        return ""
+    return str(value).strip().upper()
+
+
+def _try_folder_cast(item: Any, folder_class: Any, dom_object_type: Any, track: Any) -> Any:
+    """Return a FolderItem for a bin/root, or None for a non-folder item.
+
+    Premiere 25.6 reports ProjectItem.type as a number, so the string names of
+    ProjectItemType (documented from 27.0) cannot be the sole traversal guard.
+    A successful cast is representation-independent and also rejects bins for
+    the footage read. Only the SDK's expected non-folder rejection is swallowed;
+    timeouts and transport failures propagate so the caller cannot report a
+    complete scan when a bin was never read.
+    """
+    if not isinstance(folder_class, dom_object_type):
+        return None
+    try:
+        folder = folder_class.call("cast", item)
+    except HostScriptError:
+        # A cast rejection is the expected outcome for clips/sequences.
+        return None
+    if isinstance(folder, dom_object_type):
+        return track(folder)
+    return None
+
+
+def _guid_text(value: Any, dom_object_type: Any, track: Any) -> Optional[str]:
+    """Normalize a project GUID to a canonical lowercase string.
+
+    Premiere 25.6 exposes ``Project.guid`` as a native ``Guid`` object, which
+    the bridge encodes as a DOM reference. Stringifying that wrapper yields a
+    reference token, not the GUID, so reference values are resolved with the
+    native ``toString()`` before comparison. Values that cannot be canonical
+    are reported as unavailable rather than compared as opaque tokens.
+    """
+    if isinstance(value, dom_object_type):
+        track(value)
+        try:
+            value = value.call("toString")
+        except Exception:
+            return None
+    if isinstance(value, bool) or not isinstance(value, str):
+        return None
+    text = value.strip().strip("{}")
+    if not text or "DomObject(reference=" in text or "$adobepyRef" in text:
+        return None
+    return text.casefold()
+
+
+def get_media_frame_rate(
+    *,
+    project_item_id: Any,
+    scan_limit: int = 5000,
+    app_factory=Premiere,
+    _clock=time.monotonic,
+    _time_budget_secs: float = 10.0,
+) -> dict[str, Any]:
+    """Read Premiere's footage interpretation FPS for one exact project item.
+
+    The value comes only from the native typed DOM read path
+    ``ClipProjectItem.getFootageInterpretation().getFrameRate()``. Sequence
+    timebase, timeline clip duration, and media-file probing are never used.
+    The returned float is preserved exactly; fractional rates are not rounded.
+    """
+    if project_item_id is None or isinstance(project_item_id, bool):
+        raise PremiereOperationError("project_item_id must be a non-empty string or integer")
+    key = str(project_item_id).strip()
+    if not key:
+        raise PremiereOperationError("project_item_id must be a non-empty string or integer")
+    scan_limit = _integer(scan_limit, "scan_limit", 1, MAX_FOOTAGE_SCAN_ITEMS)
+
+    # Import lazily so the typed facade remains the default path when DOM is absent.
+    from adobe.core.dom import DomObject
+    from adobe.core.errors import CapabilityError
+
+    app = _app(app_factory)
+    project = _project(app)
+    project_guid = _guid_text(project.guid, DomObject, lambda value: value)
+
+    require_method = getattr(app, "require_method", None)
+    if require_method is not None:
+        try:
+            for method in ("root", "get", "call", "release"):
+                require_method("dom", method)
+        except CapabilityError as error:
+            return _footage_rate_result(
+                "unavailable",
+                reason="dom_capability_unavailable: " + str(error),
+                project_guid=project_guid,
+                project_item_id=key,
+            )
+
+    dom = getattr(app, "dom", None)
+    if dom is None:
+        return _footage_rate_result(
+            "unavailable",
+            reason="dom_namespace_unavailable",
+            project_guid=project_guid,
+            project_item_id=key,
+        )
+
+    tracked: list[Any] = []
+    tracked_ids: set[int] = set()
+    deadline = _clock() + _time_budget_secs
+    depth_limited = False
+    cast_failed = False
+    traversal_interrupted = False
+    queue: deque[tuple[Any, int]] = deque()
+    scanned = 0
+
+    def track(value: Any) -> Any:
+        if isinstance(value, DomObject) and id(value) not in tracked_ids:
+            tracked_ids.add(id(value))
+            tracked.append(value)
+        return value
+
+    def truncated() -> bool:
+        """A scan omitted work if anything was left unread, including a failed cast."""
+        return bool(queue) or depth_limited or cast_failed or traversal_interrupted
+
+    def release_tracked() -> None:
+        # Idempotent: refs released before the final budget check must not be
+        # released a second time by the enclosing finally block.
+        while tracked:
+            reference = tracked.pop()
+            try:
+                dom.release(reference)
+            except Exception:
+                pass
+
+    try:
+        # Pinned adobepy 0.12.0 structured DOM path: module -> static Project
+        # class -> getActiveProject()/getRootItem(). Static casts come from the
+        # same module, mirroring the documented Premiere UXP object model.
+        module = track(dom.root("module"))
+        project_class = track(module.get("Project"))
+        folder_class = track(module.get("FolderItem"))
+        clip_class = track(module.get("ClipProjectItem"))
+        if not isinstance(project_class, DomObject):
+            return _footage_rate_result(
+                "unavailable",
+                reason="dom_project_api_unavailable",
+                project_guid=project_guid,
+                project_item_id=key,
+            )
+        dom_project = track(project_class.call("getActiveProject"))
+        if not isinstance(dom_project, DomObject):
+            return _footage_rate_result(
+                "unavailable",
+                reason="dom_project_unavailable",
+                project_guid=project_guid,
+                project_item_id=key,
+            )
+        # The facade and DOM projects must identify the same active project;
+        # otherwise a switch between the two acquisitions would attach the
+        # wrong GUID to the returned rate. GUIDs are compared as canonical
+        # strings, never as stringified DOM reference wrappers.
+        dom_guid = _guid_text(dom_project.get("guid"), DomObject, track)
+        if project_guid is None or dom_guid is None or project_guid != dom_guid:
+            return _footage_rate_result(
+                "unavailable",
+                reason="project_changed_during_read",
+                project_guid=project_guid,
+                project_item_id=key,
+            )
+        root_item = track(dom_project.call("getRootItem"))
+        if not isinstance(root_item, DomObject):
+            return _footage_rate_result(
+                "unavailable",
+                reason="dom_root_item_unavailable",
+                project_guid=project_guid,
+                project_item_id=key,
+            )
+
+        # Start with the root's children at depth zero, matching
+        # list_project_items: the root is a container, not a scanned item, and
+        # must not consume the scan budget or a depth level.
+        root_folder = _try_folder_cast(root_item, folder_class, DomObject, track)
+        if root_folder is None:
+            return _footage_rate_result(
+                "unavailable",
+                reason="dom_root_item_unavailable",
+                project_guid=project_guid,
+                project_item_id=key,
+            )
+        target: Optional[Any] = None
+        timed_out = False
+
+        # Track every child as soon as it is acquired so an early match, a
+        # scan limit or a timeout cannot leave a bridge reference unreleased.
+        def enqueue_children(children: Any, depth: int) -> None:
+            nonlocal depth_limited
+            if not isinstance(children, (list, tuple)):
+                return
+            for child in children:
+                if isinstance(child, DomObject):
+                    track(child)
+                    if depth < 32:
+                        queue.append((child, depth + 1))
+                    else:
+                        depth_limited = True
+
+        def read_children(folder: Any, depth: int) -> None:
+            # A failed getItems() leaves that container's children unread even
+            # though the bin is already off the queue. Mark the scan truncated
+            # and re-raise so the existing SDK handler keeps its tagged reason.
+            nonlocal traversal_interrupted
+            try:
+                children = folder.call("getItems")
+            except (AdobePythonError, TimeoutError):
+                traversal_interrupted = True
+                raise
+            enqueue_children(children, depth)
+
+        # Root children start at depth 0; the helper stores children at
+        # parent_depth + 1, so the root container is passed as depth -1.
+        read_children(root_folder, -1)
+        while queue and scanned < scan_limit:
+            if _clock() > deadline:
+                timed_out = True
+                break
+            item, depth = queue.popleft()
+            scanned += 1
+            item = track(item)
+            item_id = item.call("getId")
+            if item_id is not None and str(item_id) == key:
+                target = item
+                break
+            # A native FolderItem cast recognizes bins/roots across Premiere
+            # versions (25.6 reports ProjectItem.type as a number). It keeps
+            # clips and sequences out of the folder cast path. A failed cast
+            # due to timeout or transport error must not be treated as a
+            # complete scan.
+            try:
+                folder = _try_folder_cast(item, folder_class, DomObject, track)
+            except AdobePythonError as error:
+                cast_failed = True
+                cast_error = str(error)
+                break
+            if folder is not None:
+                read_children(folder, depth)
+
+        if target is None:
+            if cast_failed:
+                reason = "folder_cast_failed: " + cast_error
+            elif timed_out or _clock() > deadline:
+                reason = "time_budget_exceeded"
+            elif queue:
+                reason = "scan_limit_exceeded"
+            elif depth_limited:
+                reason = "depth_limit_exceeded"
+            else:
+                reason = "project_item_not_found"
+            return _footage_rate_result(
+                "unavailable",
+                reason=reason,
+                project_guid=project_guid,
+                project_item_id=key,
+                scanned=scanned,
+                scan_truncated=truncated(),
+            )
+
+        # Bins and sequences are not source video. The named type constants
+        # only exist from Premiere 27.0, so the string check is a fast path and
+        # the native FolderItem cast confirms folders on 25.6 numeric types.
+        item_type = _footage_item_type(target.get("type"))
+        if item_type in {"BIN", "ROOT", "SEQUENCE"}:
+            return _footage_rate_result(
+                "not_applicable",
+                reason="project_item_is_not_media",
+                project_guid=project_guid,
+                project_item_id=key,
+                scanned=scanned,
+                scan_truncated=truncated(),
+            )
+        try:
+            target_folder = _try_folder_cast(target, folder_class, DomObject, track)
+        except AdobePythonError as error:
+            return _footage_rate_result(
+                "unavailable",
+                reason="folder_cast_failed: " + str(error),
+                project_guid=project_guid,
+                project_item_id=key,
+                scanned=scanned,
+                scan_truncated=truncated(),
+            )
+        if target_folder is not None:
+            return _footage_rate_result(
+                "not_applicable",
+                reason="project_item_is_not_media",
+                project_guid=project_guid,
+                project_item_id=key,
+                scanned=scanned,
+                scan_truncated=truncated(),
+            )
+
+        if not isinstance(clip_class, DomObject):
+            return _footage_rate_result(
+                "unavailable",
+                reason="dom_clip_api_unavailable",
+                project_guid=project_guid,
+                project_item_id=key,
+                scanned=scanned,
+                scan_truncated=truncated(),
+            )
+        try:
+            clip = track(clip_class.call("cast", target))
+        except (AttributeError, TypeError) as error:
+            return _footage_rate_result(
+                "unavailable",
+                reason="unsupported_host_api: " + str(error),
+                project_guid=project_guid,
+                project_item_id=key,
+                scanned=scanned,
+                scan_truncated=truncated(),
+            )
+        if not isinstance(clip, DomObject):
+            return _footage_rate_result(
+                "not_applicable",
+                reason="not_a_clip_project_item",
+                project_guid=project_guid,
+                project_item_id=key,
+                scanned=scanned,
+                scan_truncated=truncated(),
+            )
+
+        # Sequences are clip project items in the UXP object model, so the
+        # type guard alone cannot exclude them. Ask the native API before any
+        # footage interpretation read.
+        # Only treat a missing/incompatible API as unsupported. SDK timeouts
+        # and transport failures must reach the outer handler so they are
+        # classified as sdk_error, matching getFrameRate and the cast paths.
+        try:
+            is_sequence = clip.call("isSequence")
+        except (AttributeError, TypeError) as error:
+            return _footage_rate_result(
+                "unavailable",
+                reason="unsupported_host_api: " + str(error),
+                project_guid=project_guid,
+                project_item_id=key,
+                scanned=scanned,
+                scan_truncated=truncated(),
+            )
+        if is_sequence:
+            return _footage_rate_result(
+                "not_applicable",
+                reason="project_item_is_not_media",
+                project_guid=project_guid,
+                project_item_id=key,
+                scanned=scanned,
+                scan_truncated=truncated(),
+            )
+
+        try:
+            interpretation = track(clip.call("getFootageInterpretation"))
+            if not isinstance(interpretation, DomObject):
+                return _footage_rate_result(
+                    "unavailable",
+                    reason="footage_interpretation_unavailable",
+                    project_guid=project_guid,
+                    project_item_id=key,
+                    scanned=scanned,
+                    scan_truncated=truncated(),
+                )
+            raw_rate = interpretation.call("getFrameRate")
+        except (AttributeError, TypeError) as error:
+            return _footage_rate_result(
+                "unavailable",
+                reason="unsupported_host_api: " + str(error),
+                project_guid=project_guid,
+                project_item_id=key,
+                scanned=scanned,
+                scan_truncated=truncated(),
+            )
+
+        rate = _validate_footage_rate(raw_rate)
+        if rate is None:
+            return _footage_rate_result(
+                "unavailable",
+                reason="invalid_frame_rate",
+                project_guid=project_guid,
+                project_item_id=key,
+                scanned=scanned,
+                scan_truncated=truncated(),
+            )
+
+        # Reacquire the active project before accepting the rate. Retained
+        # handles can still identify the old project while a different project
+        # is now active, so only a freshly acquired facade + DOM pair is
+        # authoritative. A failed refresh (including an SDK timeout) is a
+        # distinct outcome from a confirmed switch: neither may return the
+        # cached rate.
+        try:
+            active_project = _project(app)
+            refreshed_dom_project = track(project_class.call("getActiveProject"))
+            refreshed_guid = (
+                _guid_text(refreshed_dom_project.get("guid"), DomObject, track)
+                if isinstance(refreshed_dom_project, DomObject)
+                else None
+            )
+            refresh_error = None
+        except (PremiereOperationError, AdobePythonError) as error:
+            active_project, refreshed_guid, refresh_error = None, None, str(error)
+        if refresh_error is not None:
+            return _footage_rate_result(
+                "unavailable",
+                reason="project_refresh_failed: " + refresh_error,
+                project_guid=project_guid,
+                project_item_id=key,
+                scanned=scanned,
+                scan_truncated=truncated(),
+            )
+        if (
+            active_project is None
+            or _guid_text(active_project.guid, DomObject, lambda value: value) != project_guid
+            or refreshed_guid != dom_guid
+        ):
+            return _footage_rate_result(
+                "unavailable",
+                reason="project_changed_during_read",
+                project_guid=project_guid,
+                project_item_id=key,
+                scanned=scanned,
+                scan_truncated=truncated(),
+            )
+        confirm_id = target.call("getId")
+        if confirm_id is None or str(confirm_id) != key:
+            return _footage_rate_result(
+                "unavailable",
+                reason="project_item_changed_during_read",
+                project_guid=project_guid,
+                project_item_id=key,
+                scanned=scanned,
+                scan_truncated=truncated(),
+            )
+
+        # Release bridge references before the final budget check so that
+        # cleanup time is counted against the same deadline as the scan.
+        release_tracked()
+        if _clock() > deadline:
+            return _footage_rate_result(
+                "unavailable",
+                reason="time_budget_exceeded",
+                project_guid=project_guid,
+                project_item_id=key,
+                scanned=scanned,
+                scan_truncated=truncated(),
+            )
+
+        return _footage_rate_result(
+            "available",
+            frame_rate=rate,
+            project_guid=project_guid,
+            project_item_id=key,
+            scanned=scanned,
+            scan_truncated=truncated(),
+        )
+    except (AdobePythonError, TimeoutError) as error:
+        # SDK failures from getFrameRate/getItems/getId and other typed DOM
+        # calls must surface as a tagged unavailable result, not leak into
+        # skill_support's generic exception path. Both SDK TimeoutError
+        # (an AdobePythonError subclass) and a bridge-level builtin TimeoutError
+        # are covered. The specialized folder_cast_failed /
+        # project_refresh_failed handlers above return before reaching this
+        # handler and keep their distinct reasons.
+        return _footage_rate_result(
+            "unavailable",
+            reason="sdk_error: " + str(error),
+            project_guid=project_guid,
+            project_item_id=key,
+            scanned=scanned,
+            scan_truncated=truncated(),
+        )
+    finally:
+        release_tracked()
 
 
 def create_bin(
