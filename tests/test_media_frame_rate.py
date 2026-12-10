@@ -48,10 +48,34 @@ class FakeNamespace:
         return self.dom.release(receiver)
 
 
+class FakeGuid(DomObject):
+    """A native Guid exposed as a DOM reference with a toString() method."""
+
+    def __init__(self, dom, reference, value):
+        super().__init__(dom.namespace, reference, "Guid")
+        self.dom = dom
+        self.value = value
+        self.methods = {"toString": lambda: value}
+
+    def get(self, member, *, timeout_ms=None):
+        return self.dom.decode(self.methods.get(member))
+
+    def call(self, member, *args, **kwargs):
+        handler = self.methods[member]
+        return self.dom.decode(handler(*args) if callable(handler) else handler)
+
+
 class FakeDom:
     """DOM fixture; ``folder_types`` may use string or numeric host values."""
 
-    def __init__(self, *, project_guid="guid-1", release_error=False, folder_types=None):
+    def __init__(
+        self,
+        *,
+        project_guid="guid-1",
+        release_error=False,
+        folder_types=None,
+        guid_as_dom_object=False,
+    ):
         self.release_error = release_error
         self.released = []
         self.namespace = FakeNamespace(self)
@@ -59,11 +83,14 @@ class FakeDom:
         self.folder_types = set(folder_types) if folder_types is not None else {"BIN", "ROOT"}
         self.bin_items = {}
         self.folder_nodes = {}
+        self.guid_as_dom_object = guid_as_dom_object
         self.root_item = self.node("root", next(iter(self.folder_types)))
         self.root_item.methods["getId"] = lambda: "root"
 
         self.project = self.node("project")
-        self.project.properties["guid"] = project_guid
+        self.project.properties["guid"] = (
+            FakeGuid(self, "guid-ref-1", project_guid) if guid_as_dom_object else project_guid
+        )
         self.project.methods["getRootItem"] = self.root_item
         self.project_class = self.node("project-class")
         self.project_class.methods["getActiveProject"] = self.active_project
@@ -485,3 +512,132 @@ def test_dom_references_are_always_released_even_on_failure():
     assert item.reference in dom.released
     assert dom.root_item.reference in dom.released
     assert len(dom.released) == len(set(dom.released))
+
+
+# --- Regressions for review findings on head 3d95fab -------------------------
+
+
+def test_dom_guid_reference_is_compared_canonically():
+    dom = FakeDom(project_guid="guid-1", guid_as_dom_object=True)
+    item = dom.item("x", "item-1", rate=24)
+    dom.add_to_root([item])
+    _app, factory = make_app(dom)
+
+    result = operations.get_media_frame_rate(project_item_id="item-1", app_factory=factory)
+    assert result["status"] == "available"
+    assert result["project_guid"] == "guid-1"
+
+    # A genuine switch to another canonical GUID is still rejected.
+    dom2 = FakeDom(project_guid="guid-1", guid_as_dom_object=True)
+    item2 = dom2.item("x", "item-1", rate=24)
+    dom2.add_to_root([item2])
+    switched = dom2.node("project-switched")
+    switched.properties["guid"] = FakeGuid(dom2, "guid-ref-2", "guid-2")
+    switched.methods["getRootItem"] = dom2.root_item
+    calls = {"count": 0}
+
+    def reacquired():
+        calls["count"] += 1
+        return dom2.project if calls["count"] == 1 else switched
+
+    dom2.project_class.methods["getActiveProject"] = reacquired
+    app2 = SwitchingApp(dom2, ["guid-1", "guid-2"])
+    result2 = operations.get_media_frame_rate(project_item_id="item-1", app_factory=lambda: app2)
+    assert result2["status"] == "unavailable"
+    assert result2["reason"] == "project_changed_during_read"
+
+
+def test_folder_cast_transport_failure_is_not_reported_as_not_found():
+    from adobe.core.errors import TimeoutError as DomTimeoutError
+
+    dom = FakeDom()
+    bin_item = dom.bin("b", "bin-1")
+    hidden = dom.item("x", "item-1", rate=24)
+    dom.add_to_root([bin_item, hidden])
+    dom.add_to_bin(bin_item, [hidden])
+
+    original_cast = dom._folder_cast
+
+    def failing_cast(project_item):
+        if project_item is hidden:
+            raise DomTimeoutError("cast timed out")
+        return original_cast(project_item)
+
+    dom.folder_class.methods["cast"] = failing_cast
+    _app, factory = make_app(dom)
+
+    result = operations.get_media_frame_rate(project_item_id="item-1", app_factory=factory)
+    assert result["status"] == "unavailable"
+    assert result["reason"].startswith("folder_cast_failed")
+    assert result["frame_rate"] is None
+
+
+def test_root_children_do_not_consume_scan_budget():
+    dom = FakeDom()
+    # scan_limit=2 covers exactly the two children; the root is not counted.
+    items = [dom.item(str(i), f"item-{i}", rate=24) for i in range(2)]
+    dom.add_to_root(items)
+    _app, factory = make_app(dom)
+
+    result = operations.get_media_frame_rate(
+        project_item_id="item-1", scan_limit=2, app_factory=factory
+    )
+    assert result["status"] == "available"
+    assert result["scanned"] == 2
+
+
+def test_depth_truncation_is_preserved_after_a_match():
+    dom = FakeDom()
+    # bins[i] sits at depth i. bins[32] has a child that cannot be traversed,
+    # so processing it sets depth_limited; the target at the same depth is
+    # matched afterwards and must still report the truncation.
+    bins = [dom.bin(str(i), f"bin-{i}") for i in range(33)]
+    dom.add_to_root([bins[0]])
+    for parent, child in zip(bins[:-1], bins[1:]):
+        dom.add_to_bin(parent, [child])
+    dom.add_to_bin(bins[32], [dom.item("hidden", "hidden", rate=24)])
+    target = dom.item("matched", "target", rate=24)
+    dom.add_to_bin(bins[31], [bins[32], target])
+    _app, factory = make_app(dom)
+
+    result = operations.get_media_frame_rate(project_item_id="target", app_factory=factory)
+    assert result["status"] == "available"
+    assert result["scan_truncated"] is True
+
+
+def test_deadline_expiry_after_last_scan_is_not_reported_as_not_found():
+    dom = FakeDom()
+    item = dom.item("x", "item-1", rate=24)
+    dom.add_to_root([item])
+    _app, factory = make_app(dom)
+
+    # The scan completes the only item after the deadline has passed.
+    ticks = iter([0.0, 0.0, 11.0, 12.0])
+    result = operations.get_media_frame_rate(
+        project_item_id="absent", app_factory=factory, _clock=lambda: next(ticks)
+    )
+    assert result["status"] == "unavailable"
+    assert result["reason"] == "time_budget_exceeded"
+
+
+def test_failed_project_refresh_reports_unavailable_not_cached_rate():
+    from adobe.core.errors import TimeoutError as DomTimeoutError
+
+    dom = FakeDom()
+    item = dom.item("x", "item-1", rate=24)
+    dom.add_to_root([item])
+
+    original_active = dom.active_project
+
+    def flaky_active():
+        if len(dom.project_class.calls) > 1:
+            raise DomTimeoutError("refresh timed out")
+        return original_active()
+
+    dom.project_class.methods["getActiveProject"] = flaky_active
+    _app, factory = make_app(dom)
+
+    result = operations.get_media_frame_rate(project_item_id="item-1", app_factory=factory)
+    assert result["status"] == "unavailable"
+    assert result["reason"].startswith("project_refresh_failed")
+    assert result["frame_rate"] is None

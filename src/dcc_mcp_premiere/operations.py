@@ -11,6 +11,7 @@ from collections import deque
 from pathlib import Path
 from typing import Any, Optional, Sequence
 
+from adobe.core.errors import AdobePythonError, HostScriptError
 from adobe.premiere import Premiere
 
 MAX_TEXT = 512
@@ -536,24 +537,48 @@ def _footage_item_type(value: Any) -> str:
 
 
 def _try_folder_cast(item: Any, folder_class: Any, dom_object_type: Any, track: Any) -> Any:
-    """Return a FolderItem for a bin/root, or None for any other item type.
+    """Return a FolderItem for a bin/root, or None for a non-folder item.
 
     Premiere 25.6 reports ProjectItem.type as a number, so the string names of
     ProjectItemType (documented from 27.0) cannot be the sole traversal guard.
     A successful cast is representation-independent and also rejects bins for
-    the footage read. Unsupported/missing cast APIs leave the item untouched.
+    the footage read. Only the SDK's expected non-folder rejection is swallowed;
+    timeouts and transport failures propagate so the caller cannot report a
+    complete scan when a bin was never read.
     """
     if not isinstance(folder_class, dom_object_type):
         return None
     try:
         folder = folder_class.call("cast", item)
-    except Exception:
-        # A cast rejection is the expected outcome for clips/sequences and
-        # may surface as a host-script error depending on the bridge version.
+    except HostScriptError:
+        # A cast rejection is the expected outcome for clips/sequences.
         return None
     if isinstance(folder, dom_object_type):
         return track(folder)
     return None
+
+
+def _guid_text(value: Any, dom_object_type: Any, track: Any) -> Optional[str]:
+    """Normalize a project GUID to a canonical lowercase string.
+
+    Premiere 25.6 exposes ``Project.guid`` as a native ``Guid`` object, which
+    the bridge encodes as a DOM reference. Stringifying that wrapper yields a
+    reference token, not the GUID, so reference values are resolved with the
+    native ``toString()`` before comparison. Values that cannot be canonical
+    are reported as unavailable rather than compared as opaque tokens.
+    """
+    if isinstance(value, dom_object_type):
+        track(value)
+        try:
+            value = value.call("toString")
+        except Exception:
+            return None
+    if isinstance(value, bool) or not isinstance(value, str):
+        return None
+    text = value.strip().strip("{}")
+    if not text or "DomObject(reference=" in text or "$adobepyRef" in text:
+        return None
+    return text.casefold()
 
 
 def get_media_frame_rate(
@@ -584,7 +609,7 @@ def get_media_frame_rate(
 
     app = _app(app_factory)
     project = _project(app)
-    project_guid = _json_value(project.guid)
+    project_guid = _guid_text(project.guid, DomObject, lambda value: value)
 
     require_method = getattr(app, "require_method", None)
     if require_method is not None:
@@ -611,12 +636,17 @@ def get_media_frame_rate(
     tracked: list[Any] = []
     tracked_ids: set[int] = set()
     deadline = _clock() + _time_budget_secs
+    depth_limited = False
 
     def track(value: Any) -> Any:
         if isinstance(value, DomObject) and id(value) not in tracked_ids:
             tracked_ids.add(id(value))
             tracked.append(value)
         return value
+
+    def truncated() -> bool:
+        """A scan omitted work if the queue is non-empty or a child was skipped."""
+        return bool(queue) or depth_limited
 
     try:
         # Pinned adobepy 0.12.0 structured DOM path: module -> static Project
@@ -641,10 +671,11 @@ def get_media_frame_rate(
                 project_guid=project_guid,
                 project_item_id=key,
             )
-        dom_guid = _json_value(dom_project.get("guid"))
         # The facade and DOM projects must identify the same active project;
         # otherwise a switch between the two acquisitions would attach the
-        # wrong GUID to the returned rate.
+        # wrong GUID to the returned rate. GUIDs are compared as canonical
+        # strings, never as stringified DOM reference wrappers.
+        dom_guid = _guid_text(dom_project.get("guid"), DomObject, track)
         if project_guid is None or dom_guid is None or project_guid != dom_guid:
             return _footage_rate_result(
                 "unavailable",
@@ -661,11 +692,22 @@ def get_media_frame_rate(
                 project_item_id=key,
             )
 
-        queue: deque[tuple[Any, int]] = deque([(root_item, 0)])
+        # Start with the root's children at depth zero, matching
+        # list_project_items: the root is a container, not a scanned item, and
+        # must not consume the scan budget or a depth level.
+        root_folder = _try_folder_cast(root_item, folder_class, DomObject, track)
+        if root_folder is None:
+            return _footage_rate_result(
+                "unavailable",
+                reason="dom_root_item_unavailable",
+                project_guid=project_guid,
+                project_item_id=key,
+            )
+        queue: deque[tuple[Any, int]] = deque()
         scanned = 0
         target: Optional[Any] = None
         timed_out = False
-        depth_limited = False
+        cast_failed = False
 
         # Track every child as soon as it is acquired so an early match, a
         # scan limit or a timeout cannot leave a bridge reference unreleased.
@@ -681,6 +723,9 @@ def get_media_frame_rate(
                     else:
                         depth_limited = True
 
+        # Root children start at depth 0; the helper stores children at
+        # parent_depth + 1, so the root container is passed as depth -1.
+        enqueue_children(root_folder.call("getItems"), -1)
         while queue and scanned < scan_limit:
             if _clock() > deadline:
                 timed_out = True
@@ -694,13 +739,22 @@ def get_media_frame_rate(
                 break
             # A native FolderItem cast recognizes bins/roots across Premiere
             # versions (25.6 reports ProjectItem.type as a number). It keeps
-            # clips and sequences out of the folder cast path.
-            folder = _try_folder_cast(item, folder_class, DomObject, track)
+            # clips and sequences out of the folder cast path. A failed cast
+            # due to timeout or transport error must not be treated as a
+            # complete scan.
+            try:
+                folder = _try_folder_cast(item, folder_class, DomObject, track)
+            except AdobePythonError as error:
+                cast_failed = True
+                cast_error = str(error)
+                break
             if folder is not None:
                 enqueue_children(folder.call("getItems"), depth)
 
         if target is None:
-            if timed_out:
+            if cast_failed:
+                reason = "folder_cast_failed: " + cast_error
+            elif timed_out or _clock() > deadline:
                 reason = "time_budget_exceeded"
             elif queue:
                 reason = "scan_limit_exceeded"
@@ -728,16 +782,27 @@ def get_media_frame_rate(
                 project_guid=project_guid,
                 project_item_id=key,
                 scanned=scanned,
-                scan_truncated=bool(queue),
+                scan_truncated=truncated(),
             )
-        if _try_folder_cast(target, folder_class, DomObject, track) is not None:
+        try:
+            target_folder = _try_folder_cast(target, folder_class, DomObject, track)
+        except AdobePythonError as error:
+            return _footage_rate_result(
+                "unavailable",
+                reason="folder_cast_failed: " + str(error),
+                project_guid=project_guid,
+                project_item_id=key,
+                scanned=scanned,
+                scan_truncated=truncated(),
+            )
+        if target_folder is not None:
             return _footage_rate_result(
                 "not_applicable",
                 reason="project_item_is_not_media",
                 project_guid=project_guid,
                 project_item_id=key,
                 scanned=scanned,
-                scan_truncated=bool(queue),
+                scan_truncated=truncated(),
             )
 
         if not isinstance(clip_class, DomObject):
@@ -747,7 +812,7 @@ def get_media_frame_rate(
                 project_guid=project_guid,
                 project_item_id=key,
                 scanned=scanned,
-                scan_truncated=bool(queue),
+                scan_truncated=truncated(),
             )
         try:
             clip = track(clip_class.call("cast", target))
@@ -758,7 +823,7 @@ def get_media_frame_rate(
                 project_guid=project_guid,
                 project_item_id=key,
                 scanned=scanned,
-                scan_truncated=bool(queue),
+                scan_truncated=truncated(),
             )
         if not isinstance(clip, DomObject):
             return _footage_rate_result(
@@ -767,7 +832,7 @@ def get_media_frame_rate(
                 project_guid=project_guid,
                 project_item_id=key,
                 scanned=scanned,
-                scan_truncated=bool(queue),
+                scan_truncated=truncated(),
             )
 
         # Sequences are clip project items in the UXP object model, so the
@@ -782,7 +847,7 @@ def get_media_frame_rate(
                 project_guid=project_guid,
                 project_item_id=key,
                 scanned=scanned,
-                scan_truncated=bool(queue),
+                scan_truncated=truncated(),
             )
         if is_sequence:
             return _footage_rate_result(
@@ -791,7 +856,7 @@ def get_media_frame_rate(
                 project_guid=project_guid,
                 project_item_id=key,
                 scanned=scanned,
-                scan_truncated=bool(queue),
+                scan_truncated=truncated(),
             )
 
         try:
@@ -803,7 +868,7 @@ def get_media_frame_rate(
                     project_guid=project_guid,
                     project_item_id=key,
                     scanned=scanned,
-                    scan_truncated=bool(queue),
+                    scan_truncated=truncated(),
                 )
             raw_rate = interpretation.call("getFrameRate")
         except (AttributeError, TypeError) as error:
@@ -813,7 +878,7 @@ def get_media_frame_rate(
                 project_guid=project_guid,
                 project_item_id=key,
                 scanned=scanned,
-                scan_truncated=bool(queue),
+                scan_truncated=truncated(),
             )
 
         rate = _validate_footage_rate(raw_rate)
@@ -824,25 +889,38 @@ def get_media_frame_rate(
                 project_guid=project_guid,
                 project_item_id=key,
                 scanned=scanned,
-                scan_truncated=bool(queue),
+                scan_truncated=truncated(),
             )
 
         # Reacquire the active project before accepting the rate. Retained
         # handles can still identify the old project while a different project
-        # is now active, so only a fresh facade + DOM pair is authoritative.
+        # is now active, so only a freshly acquired facade + DOM pair is
+        # authoritative. A failed refresh (including an SDK timeout) is a
+        # distinct outcome from a confirmed switch: neither may return the
+        # cached rate.
         try:
             active_project = _project(app)
             refreshed_dom_project = track(project_class.call("getActiveProject"))
             refreshed_guid = (
-                _json_value(refreshed_dom_project.get("guid"))
+                _guid_text(refreshed_dom_project.get("guid"), DomObject, track)
                 if isinstance(refreshed_dom_project, DomObject)
                 else None
             )
-        except PremiereOperationError:
-            active_project, refreshed_guid = None, None
+            refresh_error = None
+        except (PremiereOperationError, AdobePythonError) as error:
+            active_project, refreshed_guid, refresh_error = None, None, str(error)
+        if refresh_error is not None:
+            return _footage_rate_result(
+                "unavailable",
+                reason="project_refresh_failed: " + refresh_error,
+                project_guid=project_guid,
+                project_item_id=key,
+                scanned=scanned,
+                scan_truncated=truncated(),
+            )
         if (
             active_project is None
-            or _json_value(active_project.guid) != project_guid
+            or _guid_text(active_project.guid, DomObject, lambda value: value) != project_guid
             or refreshed_guid != dom_guid
         ):
             return _footage_rate_result(
@@ -851,7 +929,7 @@ def get_media_frame_rate(
                 project_guid=project_guid,
                 project_item_id=key,
                 scanned=scanned,
-                scan_truncated=bool(queue),
+                scan_truncated=truncated(),
             )
         confirm_id = target.call("getId")
         if confirm_id is None or str(confirm_id) != key:
@@ -861,7 +939,7 @@ def get_media_frame_rate(
                 project_guid=project_guid,
                 project_item_id=key,
                 scanned=scanned,
-                scan_truncated=bool(queue),
+                scan_truncated=truncated(),
             )
         if _clock() > deadline:
             return _footage_rate_result(
@@ -870,7 +948,7 @@ def get_media_frame_rate(
                 project_guid=project_guid,
                 project_item_id=key,
                 scanned=scanned,
-                scan_truncated=bool(queue),
+                scan_truncated=truncated(),
             )
 
         return _footage_rate_result(
@@ -879,7 +957,7 @@ def get_media_frame_rate(
             project_guid=project_guid,
             project_item_id=key,
             scanned=scanned,
-            scan_truncated=bool(queue),
+            scan_truncated=truncated(),
         )
     finally:
         for reference in reversed(tracked):
