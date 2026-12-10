@@ -638,6 +638,7 @@ def get_media_frame_rate(
     deadline = _clock() + _time_budget_secs
     depth_limited = False
     cast_failed = False
+    traversal_interrupted = False
     queue: deque[tuple[Any, int]] = deque()
     scanned = 0
 
@@ -649,7 +650,7 @@ def get_media_frame_rate(
 
     def truncated() -> bool:
         """A scan omitted work if anything was left unread, including a failed cast."""
-        return bool(queue) or depth_limited or cast_failed
+        return bool(queue) or depth_limited or cast_failed or traversal_interrupted
 
     def release_tracked() -> None:
         # Idempotent: refs released before the final budget check must not be
@@ -733,9 +734,21 @@ def get_media_frame_rate(
                     else:
                         depth_limited = True
 
+        def read_children(folder: Any, depth: int) -> None:
+            # A failed getItems() leaves that container's children unread even
+            # though the bin is already off the queue. Mark the scan truncated
+            # and re-raise so the existing SDK handler keeps its tagged reason.
+            nonlocal traversal_interrupted
+            try:
+                children = folder.call("getItems")
+            except (AdobePythonError, TimeoutError):
+                traversal_interrupted = True
+                raise
+            enqueue_children(children, depth)
+
         # Root children start at depth 0; the helper stores children at
         # parent_depth + 1, so the root container is passed as depth -1.
-        enqueue_children(root_folder.call("getItems"), -1)
+        read_children(root_folder, -1)
         while queue and scanned < scan_limit:
             if _clock() > deadline:
                 timed_out = True
@@ -759,7 +772,7 @@ def get_media_frame_rate(
                 cast_error = str(error)
                 break
             if folder is not None:
-                enqueue_children(folder.call("getItems"), depth)
+                read_children(folder, depth)
 
         if target is None:
             if cast_failed:

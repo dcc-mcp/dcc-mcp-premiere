@@ -708,3 +708,67 @@ def test_failed_project_refresh_reports_unavailable_not_cached_rate():
     assert result["status"] == "unavailable"
     assert result["reason"].startswith("project_refresh_failed")
     assert result["frame_rate"] is None
+
+
+# --- Regression for review thread 4874362732 (head b2ba686) ------------------
+
+
+def test_failed_bin_child_read_keeps_scan_truncated():
+    """A getItems() failure leaves unread children and must not look complete."""
+    from adobe.core.errors import TimeoutError as DomTimeoutError
+
+    dom = FakeDom()
+    bin_item = dom.bin("b", "bin-1")
+    hidden = dom.item("x", "item-1", rate=24)
+    dom.add_to_root([bin_item])
+    dom.add_to_bin(bin_item, [hidden])
+
+    folder = dom._folder_cast(bin_item)
+
+    def failing_get_items():
+        raise DomTimeoutError("getItems timed out")
+
+    # The bin is removed from the queue before its children are read; when
+    # getItems() fails those children are silently omitted from the search.
+    folder.methods["getItems"] = failing_get_items
+    _app, factory = make_app(dom)
+
+    result = operations.get_media_frame_rate(project_item_id="item-1", app_factory=factory)
+    assert result["status"] == "unavailable"
+    assert result["reason"].startswith("sdk_error:")
+    assert "getItems timed out" in result["reason"]
+    assert result["frame_rate"] is None
+    assert result["scan_truncated"] is True
+
+    # A failing root getItems() is equally incomplete, and must still be tagged.
+    root_dom = FakeDom()
+    root_dom.root_item.methods["getItems"] = failing_get_items
+    _root_app, root_factory = make_app(root_dom)
+    root_result = operations.get_media_frame_rate(
+        project_item_id="item-1", app_factory=root_factory
+    )
+    assert root_result["status"] == "unavailable"
+    assert root_result["scan_truncated"] is True
+
+    # A post-match rate failure that omits no work stays untruncated.
+    rate_dom = FakeDom()
+    rate_item = rate_dom.item(
+        "x", "item-1", rate=None, rate_error=DomTimeoutError("getFrameRate timed out")
+    )
+    rate_dom.add_to_root([rate_item])
+    _rate_app, rate_factory = make_app(rate_dom)
+    rate_result = operations.get_media_frame_rate(
+        project_item_id="item-1", app_factory=rate_factory
+    )
+    assert rate_result["reason"].startswith("sdk_error:")
+    assert rate_result["scan_truncated"] is False
+
+    # A complete miss with no omitted work stays untruncated.
+    miss_dom = FakeDom()
+    miss_dom.add_to_root([miss_dom.item("a", "a", rate=24)])
+    _miss_app, miss_factory = make_app(miss_dom)
+    miss_result = operations.get_media_frame_rate(
+        project_item_id="absent", app_factory=miss_factory
+    )
+    assert miss_result["reason"] == "project_item_not_found"
+    assert miss_result["scan_truncated"] is False
