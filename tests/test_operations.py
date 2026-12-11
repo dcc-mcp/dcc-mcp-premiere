@@ -404,6 +404,38 @@ def test_allowed_path_keeps_mapped_drive_spelling(tmp_path, monkeypatch):
     )
 
 
+def test_allowed_path_rejects_normalisation_changing_the_target(tmp_path, monkeypatch):
+    """Lexical ``..`` collapse must not silently switch to a different existing file."""
+    allowed = tmp_path / "allowed"
+    sub = allowed / "sub"
+    link = allowed / "link"
+    sub.mkdir(parents=True)
+    (allowed / "shot.mov").write_bytes(b"wrong file")
+    (sub / "shot.mov").write_bytes(b"correct file")
+    monkeypatch.setenv("DCC_MCP_PREMIERE_ALLOWED_INPUT_ROOTS", str(allowed))
+
+    # Simulate POSIX symlink resolution: ``link`` points into ``sub``, so
+    # ``link/..`` resolves to ``allowed``'s parent-of-target (``sub``), not ``allowed``.
+    original_resolve = Path.resolve
+    prefix = f"{link}{os.sep}.."
+
+    def resolve_with_link(self, strict=False):
+        text = os.fspath(self)
+        if text.startswith(prefix):
+            return original_resolve(Path(str(sub) + text[len(prefix) :]), strict=strict)
+        return original_resolve(self, strict=strict)
+
+    monkeypatch.setattr(Path, "resolve", resolve_with_link)
+
+    with pytest.raises(operations.PremiereOperationError, match="normalisation changes"):
+        operations._allowed_path(
+            str(link / ".." / "shot.mov"),
+            variable="DCC_MCP_PREMIERE_ALLOWED_INPUT_ROOTS",
+            field="input path",
+            must_exist=True,
+        )
+
+
 def test_allowed_path_still_checks_the_resolved_target(tmp_path, monkeypatch):
     allowed = tmp_path / "allowed"
     outside = tmp_path / "outside"

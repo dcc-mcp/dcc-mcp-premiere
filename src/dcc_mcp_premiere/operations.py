@@ -291,14 +291,20 @@ def _allowed_path(
     must_exist: bool,
     extensions: Optional[set[str]] = None,
 ) -> Path:
-    path = Path(_text(value, field, 4096)).expanduser()
-    if not path.is_absolute():
+    original = Path(_text(value, field, 4096)).expanduser()
+    if not original.is_absolute():
         raise PremiereOperationError(f"{field} must be absolute")
-    # The allow-list check uses the fully resolved path (links cannot escape a root), but the path handed to Premiere
-    # keeps the caller's spelling: on Windows resolve() turns a mapped drive (S:\...) into its UNC target
-    # (\\server\share\...), and Premiere would then store the UNC path in the project.
-    path = Path(os.path.normpath(os.path.abspath(path)))
-    resolved = path.resolve(strict=False)
+    # Resolve the caller's path before normalising it: this is the true target that the
+    # allow-list must guard, and links cannot escape a root this way.
+    resolved = original.resolve(strict=False)
+    # Keep the caller's spelling for the path handed to Premiere. On Windows resolve()
+    # turns a mapped drive (S:\...) into its UNC target (\\server\share\...), which
+    # Premiere would then store in the project. Collapse redundant separators and ".."
+    # lexically, but only when that does not change which file the path selects: a
+    # segment before ".." may be a link, so "link/../shot.mov" need not be "shot.mov".
+    path = Path(os.path.normpath(os.path.abspath(original)))
+    if path.resolve(strict=False) != resolved:
+        raise PremiereOperationError(f"{field} normalisation changes the path target")
     if not any(resolved == root or root in resolved.parents for root in _roots(variable)):
         raise PremiereOperationError(f"{field} is outside {variable}")
     if extensions is not None and path.suffix.lower() not in extensions:
