@@ -2,6 +2,14 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.7.1](https://github.com/dcc-mcp/dcc-mcp-premiere/compare/v0.7.0...v0.7.1) (2026-12-11)
+
+
+### Bug Fixes
+
+* **deps:** exclude broken dcc-mcp-core 0.22.5 release ([#42](https://github.com/dcc-mcp/dcc-mcp-premiere/issues/42)) ([2651356](https://github.com/dcc-mcp/dcc-mcp-premiere/commit/26513560132d6154a355b7042d90129f04f497a0))
+* **operations:** keep the caller's drive letter in paths handed to Premiere ([#41](https://github.com/dcc-mcp/dcc-mcp-premiere/issues/41)) ([faf0fd7](https://github.com/dcc-mcp/dcc-mcp-premiere/commit/faf0fd7c3f3f4314f6d2fae0870335b3bdcb38bd))
+
 ## [0.7.0](https://github.com/dcc-mcp/dcc-mcp-premiere/compare/v0.6.3...v0.7.0) (2026-12-10)
 
 
