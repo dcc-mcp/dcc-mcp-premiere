@@ -1,3 +1,4 @@
+import os
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -363,3 +364,60 @@ def test_list_validation_and_missing_identity_are_stable(facade):
         operations.inspect_sequence(sequence="missing", app_factory=factory)
     with pytest.raises(operations.PremiereOperationError, match="Project item not found"):
         operations.insert_project_item(project_item="missing", app_factory=factory)
+
+
+def _fake_mapped_drive(monkeypatch, mapped, network):
+    """Make resolve() behave like Windows on a mapped drive: paths under ``mapped`` resolve to ``network``."""
+    original = Path.resolve
+
+    def resolve(self, strict=False):
+        text = os.path.normpath(os.path.abspath(self))
+        prefix = os.path.normpath(str(mapped))
+        if os.path.normcase(text).startswith(os.path.normcase(prefix)):
+            return Path(str(network) + text[len(prefix) :])
+        return original(self, strict=strict)
+
+    monkeypatch.setattr(Path, "resolve", resolve)
+
+
+def test_allowed_path_keeps_mapped_drive_spelling(tmp_path, monkeypatch):
+    mapped = tmp_path / "S"
+    network = tmp_path / "fileserver" / "share"
+    mapped.mkdir()
+    network.mkdir(parents=True)
+    media = mapped / "E_mov" / "shot.mov"
+    media.parent.mkdir()
+    media.write_bytes(b"media")
+    monkeypatch.setenv("DCC_MCP_PREMIERE_ALLOWED_INPUT_ROOTS", str(mapped))
+    _fake_mapped_drive(monkeypatch, mapped, network)
+    assert Path(media).resolve().parts[-4:-2] == ("fileserver", "share")
+
+    checked = operations._allowed_path(
+        str(mapped / "E_mov" / ".." / "E_mov" / "shot.mov"),
+        variable="DCC_MCP_PREMIERE_ALLOWED_INPUT_ROOTS",
+        field="input path",
+        must_exist=True,
+    )
+
+    assert checked == media, (
+        "the path handed to Premiere keeps the drive letter, not the UNC target"
+    )
+
+
+def test_allowed_path_still_checks_the_resolved_target(tmp_path, monkeypatch):
+    allowed = tmp_path / "allowed"
+    outside = tmp_path / "outside"
+    allowed.mkdir()
+    outside.mkdir()
+    (outside / "shot.mov").write_bytes(b"media")
+    (allowed / "shot.mov").write_bytes(b"media")
+    monkeypatch.setenv("DCC_MCP_PREMIERE_ALLOWED_INPUT_ROOTS", str(allowed))
+    _fake_mapped_drive(monkeypatch, allowed / "shot.mov", outside / "shot.mov")
+
+    with pytest.raises(operations.PremiereOperationError, match="outside"):
+        operations._allowed_path(
+            str(allowed / "shot.mov"),
+            variable="DCC_MCP_PREMIERE_ALLOWED_INPUT_ROOTS",
+            field="input path",
+            must_exist=True,
+        )

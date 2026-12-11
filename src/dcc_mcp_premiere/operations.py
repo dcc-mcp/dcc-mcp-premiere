@@ -294,8 +294,12 @@ def _allowed_path(
     path = Path(_text(value, field, 4096)).expanduser()
     if not path.is_absolute():
         raise PremiereOperationError(f"{field} must be absolute")
-    path = path.resolve(strict=False)
-    if not any(path == root or root in path.parents for root in _roots(variable)):
+    # The allow-list check uses the fully resolved path (links cannot escape a root), but the path handed to Premiere
+    # keeps the caller's spelling: on Windows resolve() turns a mapped drive (S:\...) into its UNC target
+    # (\\server\share\...), and Premiere would then store the UNC path in the project.
+    path = Path(os.path.normpath(os.path.abspath(path)))
+    resolved = path.resolve(strict=False)
+    if not any(resolved == root or root in resolved.parents for root in _roots(variable)):
         raise PremiereOperationError(f"{field} is outside {variable}")
     if extensions is not None and path.suffix.lower() not in extensions:
         raise PremiereOperationError(f"{field} must use one of: {', '.join(sorted(extensions))}")
