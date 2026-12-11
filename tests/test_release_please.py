@@ -66,6 +66,24 @@ def test_install_support_matrix_matches_current_release() -> None:
     assert all(f"| {project_version.group(1)} " in line for line in supported_rows)
 
 
+def test_ci_lint_gate_checks_release_metadata_on_every_change() -> None:
+    """Docs-only PRs skip the heavy jobs, so lint must still guard release metadata."""
+    workflow = yaml_loads((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
+    lint_steps = workflow["jobs"]["lint"]["steps"]
+    release_checks = [
+        step.get("run", "")
+        for step in lint_steps
+        if "tests/test_release_please.py" in step.get("run", "")
+    ]
+    assert release_checks
+
+
+def test_every_ci_job_has_a_bounded_timeout() -> None:
+    workflow = yaml_loads((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
+    for name, job in workflow["jobs"].items():
+        assert 1 <= job["timeout-minutes"] <= 30, name
+
+
 def test_release_workflow_reuses_one_immutable_distribution_artifact() -> None:
     workflow = yaml_loads((ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8"))
     jobs = workflow["jobs"]
