@@ -8,15 +8,83 @@ on:
 permissions:
   contents: read
 
+# Supersede redundant runs on rapid pushes to a PR, but never cancel a
+# running main-branch release validation mid-flight.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
+  # Documentation-only changes do not need the full platform matrix. The
+  # result gates the heavy jobs below; the lightweight lint job always runs.
+  changes:
+    name: Detect documentation-only changes
+    runs-on: ubuntu-latest
+    outputs:
+      code: ${{ steps.filter.outputs.code }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+      - id: filter
+        shell: bash
+        run: |
+          if [[ "${{ github.event_name }}" == "pull_request" ]]; then
+            base="${{ github.event.pull_request.base.sha }}"
+            head="${{ github.event.pull_request.head.sha }}"
+          else
+            base="${{ github.event.before }}"
+            head="${{ github.sha }}"
+            # A branch-creation push has an all-zero "before"; compare the
+            # previous commit instead so the diff is still well-formed.
+            if [[ "$base" =~ ^0+$ ]]; then
+              base="$(git rev-parse HEAD~1 2>/dev/null || git rev-parse HEAD)"
+            fi
+          fi
+          changed="$(git diff --name-only "$base" "$head")"
+          docs_only=true
+          while IFS= read -r file; do
+            [[ -z "$file" ]] && continue
+            case "$file" in
+              *.md|docs/*) ;;
+              *) docs_only=false; break ;;
+            esac
+          done <<< "$changed"
+          if [[ "$docs_only" == "true" ]]; then
+            echo "code=false" >> "$GITHUB_OUTPUT"
+            echo "Documentation-only change detected; heavy jobs will be skipped."
+          else
+            echo "code=true" >> "$GITHUB_OUTPUT"
+          fi
+
+  # Lightweight checks run for every change, including documentation-only
+  # pull requests, so a docs PR still has a green required check.
+  lint:
+    name: Lint and package checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7
+        with: {python-version: "3.12"}
+      - run: python -m pip install --upgrade pip
+      - run: python -m pip install -e ".[dev]"
+      - run: python -m ruff check src tests tools
+      - run: python -m ruff format --check src tests tools
+      - run: python tools/lint_skills.py
+
   test:
     name: ${{ matrix.os }} / py${{ matrix.python-version }} / core ${{ matrix.core-version }}
+    needs: [changes]
+    if: needs.changes.outputs.code == 'true'
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        # macOS runners queue slowly and are prone to cancellation on PRs;
+        # the full macOS lane is validated on main pushes instead.
+        os: ${{ github.event_name == 'pull_request' && fromJSON('["ubuntu-latest", "windows-latest"]') || fromJSON('["ubuntu-latest", "windows-latest", "macos-latest"]') }}
         python-version: ["3.9", "3.12"]
         # The declared lower bound and the newest release: the bound has to hold
         # for the oldest core pip may resolve, not only for today's latest.
@@ -50,11 +118,10 @@ jobs:
       - name: Install lifecycle smoke
         run: python -m pytest tests/test_install_lifecycle.py -q
       - run: python -m pytest -q
-      - run: python -m ruff check src tests tools
-      - run: python -m ruff format --check src tests tools
-      - run: python tools/lint_skills.py
 
   package:
+    needs: [changes]
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
