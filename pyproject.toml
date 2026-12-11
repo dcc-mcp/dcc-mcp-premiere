@@ -11,7 +11,12 @@ requires-python = ">=3.9"
 license = { text = "MIT" }
 authors = [{ name = "loonghao", email = "hal.long@outlook.com" }]
 classifiers = ["Development Status :: 3 - Alpha", "License :: OSI Approved :: MIT License", "Programming Language :: Python :: 3", "Programming Language :: Python :: 3.9", "Programming Language :: Python :: 3.10", "Programming Language :: Python :: 3.11", "Programming Language :: Python :: 3.12"]
-dependencies = ["adobepy==0.12.0", "dcc-mcp-core>=0.22.2,<1.0.0"]
+# dcc-mcp-core 0.22.5 ships `deployment/__init__.py` importing a
+# `deployment.sidecar_registration` module that is absent from every published
+# wheel, so importing the core (and therefore the adapter CLI) raises
+# ModuleNotFoundError. Exclude only that release: 0.22.4 and earlier are clean,
+# and the upstream fix will land in 0.22.6+, which this bound still admits.
+dependencies = ["adobepy==0.12.0", "dcc-mcp-core>=0.22.2,!=0.22.5,<1.0.0"]
 
 [project.urls]
 Homepage = "https://github.com/dcc-mcp/dcc-mcp-premiere"

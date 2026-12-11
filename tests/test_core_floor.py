@@ -27,6 +27,7 @@ MEASURED_FLOORS: dict[str, tuple[int, ...]] = {
 }
 
 _BOUND = re.compile(r'dcc-mcp-core>=\s*([0-9][^",<]*)')
+_CORE_REQUIREMENT = re.compile(r'"(dcc-mcp-core[^"]*)"')
 
 
 def _declared_core_floor() -> str:
@@ -34,6 +35,15 @@ def _declared_core_floor() -> str:
     match = _BOUND.search((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
     assert match is not None, "pyproject.toml declares no dcc-mcp-core lower bound"
     return match.group(1).strip()
+
+
+def _declared_core_requirement():
+    """The full `dcc-mcp-core` dependency specifier declared in pyproject.toml."""
+    from packaging.requirements import Requirement
+
+    match = _CORE_REQUIREMENT.search((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    assert match is not None, "pyproject.toml declares no dcc-mcp-core requirement"
+    return Requirement(match.group(1)).specifier
 
 
 def _floor_tuple(version: str) -> tuple[int, ...]:
@@ -54,6 +64,20 @@ def test_declared_floor_covers_every_measured_symbol_floor():
 
     for name, floor in MEASURED_FLOORS.items():
         assert declared >= floor, f"{name} needs core >={'.'.join(map(str, floor))}"
+
+
+def test_broken_core_release_is_excluded():
+    # 0.22.5 publishes a `deployment/__init__.py` that imports a missing
+    # `deployment.sidecar_registration` module. Any core import -- including the
+    # adapter CLI's -- then fails with ModuleNotFoundError. The published adapter
+    # must never resolve to that release; upstream's fix is tracked as 0.22.6+.
+    specifier = _declared_core_requirement()
+    assert "0.22.5" not in specifier, "dcc-mcp-core 0.22.5 must be excluded"
+
+    from packaging.version import Version
+
+    assert Version("0.22.4") in specifier, "the known-good 0.22.4 must resolve"
+    assert Version("0.22.6") in specifier, "the upstream-fixed 0.22.6+ must resolve"
 
 
 def test_core_floor_tool_reads_the_declared_bound():
