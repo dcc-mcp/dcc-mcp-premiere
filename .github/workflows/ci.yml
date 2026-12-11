@@ -20,6 +20,7 @@ jobs:
   changes:
     name: Detect documentation-only changes
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     outputs:
       code: ${{ steps.filter.outputs.code }}
     steps:
@@ -73,6 +74,10 @@ jobs:
       - run: python -m ruff check src tests tools
       - run: python -m ruff format --check src tests tools
       - run: python tools/lint_skills.py
+      # Release metadata lives in Markdown extra-files (e.g. install.md) that
+      # the docs-only classifier skips. Run those checks here so a release
+      # marker edit cannot pass a PR while leaving main red or metadata stale.
+      - run: python -m pytest tests/test_release_please.py -q
 
   test:
     name: ${{ matrix.os }} / py${{ matrix.python-version }} / core ${{ matrix.core-version }}
