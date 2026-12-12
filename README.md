@@ -1,14 +1,13 @@
-# dcc-mcp-premiere
+# DCC Buddy for Premiere Pro
 
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/assets/dcc-mcp-premiere-dark.svg">
-    <source media="(prefers-color-scheme: light)" srcset="docs/assets/dcc-mcp-premiere.svg">
-    <img src="docs/assets/dcc-mcp-premiere.svg" alt="DCC-MCP · PREMIERE PRO" width="600">
+    <img src="docs/assets/dcc-mcp-premiere.svg" alt="DCC Buddy for Premiere Pro" width="600">
   </picture>
 </p>
 
-Typed DCC-MCP control for Adobe Premiere Pro through the shared `adobepy`
+Typed DCC Buddy control for Adobe Premiere Pro through the shared `adobepy`
 broker and Adobe's UXP runtime. The adapter exposes bounded project, media,
 timeline, marker, save, frame-export, and AME queue operations. It deliberately
 does not expose raw JavaScript, `evalJs`, shell commands, or arbitrary UXP calls.
@@ -19,13 +18,13 @@ _Illustrative workflow generated with OpenAI ImageGen from the retained source i
 
 <!-- dcc-mcp-coverage-pointer:start -->
 <!-- Generated from dcc-mcp-catalog.yml by scripts/generate_adapter_pointer.py in dcc-mcp/dcc-mcp-core. Do not edit by hand. -->
-## Part of the DCC-MCP host matrix
+## Part of the DCC Buddy host matrix
 
-**dcc-mcp-premiere** — Adobe Premiere Pro adapter for DCC-MCP.
+**dcc-mcp-premiere** — Adobe Premiere Pro adapter for DCC Buddy.
 
-It is one of **49 host adapters** in the DCC-MCP catalog. Every adapter speaks the same
-MCP protocol and builds on the same core runtime contract; each one exposes the tools
-its own host needs on top of that.
+It is one of **49 host adapters** in the DCC Buddy catalog. Every adapter speaks the
+same MCP protocol and builds on the same core runtime contract; each one exposes the
+tools its own host needs on top of that.
 
 - [All host adapters and install metadata](https://dcc-mcp.github.io/ecosystem)
 - [Host matrix on the core README](https://github.com/dcc-mcp/dcc-mcp-core#readme)
@@ -113,7 +112,7 @@ bridge, and does not require UXP Developer Tool. Enable Premiere's UXP debug
 mode once, then restart Premiere after the link is created. Premiere Pro 25.6
 or later is required. Set
 `ADOBEPY_TOKEN` to the bridge token, start the adapter, then verify the
-connected host through DCC-MCP discovery:
+connected host through DCC Buddy discovery:
 
 ```bash
 dccmcp wait-ready --dcc-type premiere --timeout-secs 60
@@ -123,7 +122,7 @@ dccmcp load-skill premiere-project --dcc-type premiere
 UXP Developer Tool remains a fallback for investigating a host-specific load
 problem.
 
-Each adapter instance uses an OS-assigned port and registers with DCC-MCP
+Each adapter instance uses an OS-assigned port and registers with DCC Buddy
 discovery. Agents should connect through the stable local gateway at
 `http://127.0.0.1:9765/mcp`. Set `DCC_MCP_PREMIERE_PORT` only for a deliberately
 fixed direct endpoint.

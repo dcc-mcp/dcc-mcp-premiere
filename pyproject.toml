@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "dcc-mcp-premiere"
 version = "0.7.1"
-description = "MCP adapter for Adobe Premiere Pro"
+description = "DCC Buddy for Premiere Pro — Work with Premiere Pro projects and timelines through MCP"
 readme = "README.md"
 requires-python = ">=3.9"
 license = { text = "MIT" }

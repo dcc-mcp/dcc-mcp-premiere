@@ -1,0 +1,31 @@
+{
+  "product": "DCC Buddy",
+  "host": "premiere",
+  "source": "dcc-mcp/artwork",
+  "revision": "93d5f7b55ddb6877c1e3857d3e64252e6b17d667",
+  "version": "0.2.0-rc.1",
+  "manifest": "studio/adapters/manifest.json",
+  "manifestSha256": "29e3a18cd433cdf2c53e8a2fc39cbd134d61b2cbda1989c59490e35a804f4e74",
+  "assets": [
+    {
+      "path": "docs/assets/dcc-mcp-premiere.svg",
+      "source": "studio/adapters/premiere/lockup-light.svg",
+      "sha256": "f13ac426f4fee3ee8a400de42be3002037febf1d017a8782ce273d178a37d860"
+    },
+    {
+      "path": "docs/assets/dcc-mcp-premiere-dark.svg",
+      "source": "studio/adapters/premiere/lockup-dark.svg",
+      "sha256": "d225e8db1689453ab54ca6e7c5db62a62bd4558d53141149927a1f71bbce4e0d"
+    },
+    {
+      "path": "docs/assets/dcc-buddy-premiere-icon.svg",
+      "source": "studio/adapters/premiere/icon-light.svg",
+      "sha256": "4ac6fb64d01b714a8a433992f3efc49cc707813f88dafc78aeb3b660f5c1c152"
+    },
+    {
+      "path": "docs/assets/dcc-buddy-premiere-icon-dark.svg",
+      "source": "studio/adapters/premiere/icon-dark.svg",
+      "sha256": "00c793768c3fd8f4603c60d22068bb681fbc9e42d3f6303918713da3aa4e15b3"
+    }
+  ]
+}

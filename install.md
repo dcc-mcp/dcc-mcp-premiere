@@ -1,4 +1,9 @@
-# Install DCC-MCP Premiere
+# Install DCC Buddy for Premiere Pro
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/dcc-buddy-premiere-icon-dark.svg">
+  <img align="right" src="docs/assets/dcc-buddy-premiere-icon.svg" width="32" height="32" alt="">
+</picture>
 
 This runbook installs, verifies, upgrades, and removes the Premiere adapter through
 the agent-first Install SOP contract. Reports are Install SOP document version 1 and
@@ -15,7 +20,7 @@ default and does not automate Adobe UXP Developer Tool or the Premiere UI.
   the broker and UXP plugin; it is never written to reports or receipts.
 - Adobe UXP Developer Tool only for the adapter-owned manual loading path; it is
   not required when an approved bridge is linked through the shared CLI.
-- User write access to the DCC-MCP data directory.
+- User write access to the DCC Buddy data directory.
 
 ## Shared CLI debug-link path
 
@@ -174,7 +179,7 @@ manually if Adobe retains it in that application's local list.
 | Exit `40`, `readiness` | Session exists but typed Premiere readiness failed | Keep `dcc-mcp-premiere serve` running, then retry verify. |
 | Exit `50` | A receipted tree is actually locked on Windows | Save work, close the reported owner, and repeat the same command. |
 
-Bootstrap failures are captured under the user DCC-MCP Premiere data directory
+Bootstrap failures are captured under the user DCC Buddy Premiere data directory
 as bounded `dcc-mcp-premiere.<pid>.host-errors.log` files. A successful service
 start writes `last-success.json`, so stale older errors do not make later verify
 calls fail.
