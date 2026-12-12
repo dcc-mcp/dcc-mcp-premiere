@@ -2,6 +2,19 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.8.0](https://github.com/dcc-mcp/dcc-mcp-premiere/compare/v0.7.1...v0.8.0) (2026-12-12)
+
+
+### Features
+
+* refresh DCC Buddy branding for Premiere Pro ([384ad9c](https://github.com/dcc-mcp/dcc-mcp-premiere/commit/384ad9cf72e8a922a7d4ccb957163fc1785de509))
+* refresh DCC Buddy branding for Premiere Pro ([7efc6b9](https://github.com/dcc-mcp/dcc-mcp-premiere/commit/7efc6b90f98f605337d96f185edbf40a77c72382))
+
+
+### Documentation
+
+* clarify platform-specific installation paths ([782578e](https://github.com/dcc-mcp/dcc-mcp-premiere/commit/782578e509739766106233cb1050502b8e5e7c16))
+
 ## [0.7.1](https://github.com/dcc-mcp/dcc-mcp-premiere/compare/v0.7.0...v0.7.1) (2026-12-11)
 
 
