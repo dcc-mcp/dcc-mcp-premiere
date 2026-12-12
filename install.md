@@ -1,4 +1,9 @@
-# Install DCC-MCP Premiere
+# Install DCC Buddy for Premiere Pro
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/dcc-buddy-premiere-icon-dark.svg">
+  <img align="right" src="docs/assets/dcc-buddy-premiere-icon.svg" width="32" height="32" alt="">
+</picture>
 
 This runbook installs, verifies, upgrades, and removes the Premiere adapter through
 the agent-first Install SOP contract. Reports are Install SOP document version 1 and
@@ -15,7 +20,22 @@ default and does not automate Adobe UXP Developer Tool or the Premiere UI.
   the broker and UXP plugin; it is never written to reports or receipts.
 - Adobe UXP Developer Tool only for the adapter-owned manual loading path; it is
   not required when an approved bridge is linked through the shared CLI.
-- User write access to the DCC-MCP data directory.
+- Write access to the adapter's [installation root](#installation-root).
+
+## Installation root
+
+The installer reports this directory as `install_root`. The default depends on the platform.
+
+| Platform | Default root |
+| --- | --- |
+| Windows | `%LOCALAPPDATA%\DCC-MCP\premiere` (fallback `%USERPROFILE%\AppData\Local\DCC-MCP\premiere`) |
+| macOS | `~/Library/Application Support/DCC-MCP/premiere` |
+| Other platforms | `$XDG_DATA_HOME/DCC-MCP/premiere` (fallback `~/.local/share/DCC-MCP/premiere`) |
+
+Set `DCC_MCP_PREMIERE_INSTALL_ROOT` to override the entire root. Use the same
+value for installation, startup, verification and removal. The installer places
+the managed plugin in `uxp-plugin/` and its receipt in `receipts/premiere.json`
+under this root.
 
 ## Shared CLI debug-link path
 
@@ -174,10 +194,9 @@ manually if Adobe retains it in that application's local list.
 | Exit `40`, `readiness` | Session exists but typed Premiere readiness failed | Keep `dcc-mcp-premiere serve` running, then retry verify. |
 | Exit `50` | A receipted tree is actually locked on Windows | Save work, close the reported owner, and repeat the same command. |
 
-Bootstrap failures are captured under the user DCC-MCP Premiere data directory
-as bounded `dcc-mcp-premiere.<pid>.host-errors.log` files. A successful service
-start writes `last-success.json`, so stale older errors do not make later verify
-calls fail.
+Check `<install_root>/bootstrap/` under the [installation root](#installation-root)
+for bounded `dcc-mcp-premiere.<pid>.host-errors.log` files. A successful start
+writes `last-success.json` in the same directory so verification ignores older errors.
 
 Catalog `instructions_url` should point to:
 
