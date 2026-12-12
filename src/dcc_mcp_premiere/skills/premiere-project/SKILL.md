@@ -10,7 +10,7 @@ allowed-tools: Python
 metadata:
   dcc-mcp:
     dcc: premiere
-    version: "0.7.1"  # x-release-please-version
+    version: "0.8.0"  # x-release-please-version
     layer: domain
     stage: scene
     search-hint: "premiere project media sequence timeline marker export"
