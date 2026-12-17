@@ -2,6 +2,15 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.8.1](https://github.com/dcc-mcp/dcc-mcp-premiere/compare/v0.8.0...v0.8.1) (2026-12-17)
+
+
+### Bug Fixes
+
+* **operations:** tolerate unreadable selection in inspect_project ([667ce13](https://github.com/dcc-mcp/dcc-mcp-premiere/commit/667ce13fe021fbb746a90556b6ab854064b50029))
+* **operations:** tolerate unreadable selection in inspect_project ([603440c](https://github.com/dcc-mcp/dcc-mcp-premiere/commit/603440ce04a4852b5f5ce7afe84d4b06295bbbeb))
+* **skills:** add MCP annotations to all premiere-project tools ([#47](https://github.com/dcc-mcp/dcc-mcp-premiere/issues/47)) ([e4ade63](https://github.com/dcc-mcp/dcc-mcp-premiere/commit/e4ade6383908e96c1ff751bfa8b2022ac499ad02))
+
 ## [0.8.0](https://github.com/dcc-mcp/dcc-mcp-premiere/compare/v0.7.1...v0.8.0) (2026-12-12)
 
 
