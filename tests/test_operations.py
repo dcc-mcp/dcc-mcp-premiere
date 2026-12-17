@@ -3,6 +3,12 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from adobe.core.errors import (
+    BrokerConnectionError,
+    CapabilityError,
+    HostScriptError,
+    MethodNotFoundError,
+)
 
 from dcc_mcp_premiere import operations
 
@@ -453,3 +459,40 @@ def test_allowed_path_still_checks_the_resolved_target(tmp_path, monkeypatch):
             field="input path",
             must_exist=True,
         )
+
+
+@pytest.mark.parametrize(
+    ("exc_cls", "message"),
+    [
+        (CapabilityError, "Premiere collection read is unavailable in this host runtime"),
+        (HostScriptError, "Premiere collection read failed"),
+        (MethodNotFoundError, "project.selectedItems not found"),
+    ],
+)
+def test_inspect_project_survives_unreadable_selection(facade, exc_cls, message):
+    app, factory = facade
+
+    class Unreadable:
+        def __iter__(self):
+            raise exc_cls(message)
+
+    app.project.selected_items = Unreadable()
+    result = operations.inspect_project(app_factory=factory)
+    assert result["project"]["guid"] == app.project.guid
+    assert result["active_sequence"]["name"] == app.project.active_sequence.name
+    assert result["selected_items"] is None
+    assert result["selected_count"] is None
+    assert result["selected_truncated"] is False
+    assert message in result["selected_items_error"]
+
+
+def test_inspect_project_does_not_swallow_transport_errors(facade):
+    app, factory = facade
+
+    class Disconnected:
+        def __iter__(self):
+            raise BrokerConnectionError("broker disconnected")
+
+    app.project.selected_items = Disconnected()
+    with pytest.raises(BrokerConnectionError, match="broker disconnected"):
+        operations.inspect_project(app_factory=factory)

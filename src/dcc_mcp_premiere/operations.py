@@ -11,7 +11,12 @@ from collections import deque
 from pathlib import Path
 from typing import Any, Optional, Sequence
 
-from adobe.core.errors import AdobePythonError, HostScriptError
+from adobe.core.errors import (
+    AdobePythonError,
+    CapabilityError,
+    HostScriptError,
+    MethodNotFoundError,
+)
 from adobe.premiere import Premiere
 
 MAX_TEXT = 512
@@ -397,15 +402,30 @@ def inspect_project(*, app_factory=Premiere) -> dict[str, Any]:
     app = _app(app_factory)
     project = _project(app)
     active = project.active_sequence
-    all_selected = list(project.selected_items)
-    selected = all_selected[:MAX_LIST_RESULTS]
-    return {
+    result: dict[str, Any] = {
         "project": _project_data(project),
         "active_sequence": _sequence_data(active) if active is not None else None,
-        "selected_items": [_item_data(item) for item in selected],
-        "selected_count": len(all_selected),
-        "selected_truncated": len(all_selected) > MAX_LIST_RESULTS,
     }
+    # Premiere 25.6's UXP bridge can fail to read the Project panel selection
+    # ("collection read is unavailable"). Return the rest of the project summary
+    # and report the selection as unavailable instead of failing the whole call.
+    try:
+        all_selected = list(project.selected_items)
+    except (CapabilityError, HostScriptError, MethodNotFoundError) as error:
+        result.update(
+            selected_items=None,
+            selected_count=None,
+            selected_truncated=False,
+            selected_items_error=str(error)[:300],
+        )
+        return result
+    selected = all_selected[:MAX_LIST_RESULTS]
+    result.update(
+        selected_items=[_item_data(item) for item in selected],
+        selected_count=len(all_selected),
+        selected_truncated=len(all_selected) > MAX_LIST_RESULTS,
+    )
+    return result
 
 
 def list_sequences(*, offset: int = 0, limit: int = 200, app_factory=Premiere) -> dict[str, Any]:
