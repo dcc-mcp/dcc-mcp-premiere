@@ -5,6 +5,11 @@ tools:
       type: object
       properties: {}
       additionalProperties: false
+    annotations:
+      read_only_hint: true
+      destructive_hint: false
+      idempotent_hint: true
+      open_world_hint: false
     read_only: true
     destructive: false
     idempotent: true
@@ -18,6 +23,11 @@ tools:
       type: object
       properties: {}
       additionalProperties: false
+    annotations:
+      read_only_hint: true
+      destructive_hint: false
+      idempotent_hint: true
+      open_world_hint: false
     read_only: true
     destructive: false
     idempotent: true
@@ -33,6 +43,11 @@ tools:
         offset: {type: integer, minimum: 0, maximum: 1000000, default: 0}
         limit: {type: integer, minimum: 1, maximum: 1000, default: 200}
       additionalProperties: false
+    annotations:
+      read_only_hint: true
+      destructive_hint: false
+      idempotent_hint: true
+      open_world_hint: false
     read_only: true
     destructive: false
     idempotent: true
@@ -49,6 +64,11 @@ tools:
         include_clips: {type: boolean, default: true}
         clip_limit: {type: integer, minimum: 1, maximum: 2000, default: 500}
       additionalProperties: false
+    annotations:
+      read_only_hint: true
+      destructive_hint: false
+      idempotent_hint: true
+      open_world_hint: false
     read_only: true
     destructive: false
     idempotent: true
@@ -67,6 +87,11 @@ tools:
         limit: {type: integer, minimum: 1, maximum: 1000, default: 200}
         scan_limit: {type: integer, minimum: 1, maximum: 10000, default: 5000}
       additionalProperties: false
+    annotations:
+      read_only_hint: true
+      destructive_hint: false
+      idempotent_hint: true
+      open_world_hint: false
     read_only: true
     destructive: false
     idempotent: true
@@ -106,6 +131,11 @@ tools:
       properties:
         sequence: {oneOf: [{type: string, minLength: 1, maxLength: 512}, {type: integer}]}
       additionalProperties: false
+    annotations:
+      read_only_hint: true
+      destructive_hint: false
+      idempotent_hint: true
+      open_world_hint: false
     read_only: true
     destructive: false
     idempotent: true
@@ -123,6 +153,11 @@ tools:
         parent: {oneOf: [{type: string, minLength: 1, maxLength: 1024}, {type: integer}]}
         make_unique: {type: boolean, default: true}
       additionalProperties: false
+    annotations:
+      read_only_hint: false
+      destructive_hint: false
+      idempotent_hint: false
+      open_world_hint: false
     read_only: false
     destructive: false
     idempotent: false
@@ -144,6 +179,11 @@ tools:
         target_bin: {oneOf: [{type: string, minLength: 1, maxLength: 1024}, {type: integer}]}
         as_numbered_stills: {type: boolean, default: false}
       additionalProperties: false
+    annotations:
+      read_only_hint: false
+      destructive_hint: false
+      idempotent_hint: false
+      open_world_hint: false
     read_only: false
     destructive: false
     idempotent: false
@@ -160,6 +200,11 @@ tools:
         name: {type: string, minLength: 1, maxLength: 256}
         preset_path: {type: string, minLength: 1, maxLength: 4096}
       additionalProperties: false
+    annotations:
+      read_only_hint: false
+      destructive_hint: false
+      idempotent_hint: false
+      open_world_hint: false
     read_only: false
     destructive: false
     idempotent: false
@@ -180,6 +225,11 @@ tools:
         audio_track: {type: integer, minimum: 0, maximum: 127, default: 0}
         limit_shift: {type: boolean, default: false}
       additionalProperties: false
+    annotations:
+      read_only_hint: false
+      destructive_hint: false
+      idempotent_hint: false
+      open_world_hint: false
     read_only: false
     destructive: false
     idempotent: false
@@ -200,6 +250,11 @@ tools:
         audio_track: {type: integer, minimum: 0, maximum: 127, default: 0}
         limit_shift: {type: boolean, default: false}
       additionalProperties: false
+    annotations:
+      read_only_hint: false
+      destructive_hint: true
+      idempotent_hint: false
+      open_world_hint: false
     read_only: false
     destructive: true
     idempotent: false
@@ -220,6 +275,11 @@ tools:
         duration: {type: number, exclusiveMinimum: 0}
         marker_type: {type: string, minLength: 1, maxLength: 64}
       additionalProperties: false
+    annotations:
+      read_only_hint: false
+      destructive_hint: false
+      idempotent_hint: false
+      open_world_hint: false
     read_only: false
     destructive: false
     idempotent: false
@@ -233,6 +293,11 @@ tools:
       type: object
       properties: {}
       additionalProperties: false
+    annotations:
+      read_only_hint: false
+      destructive_hint: true
+      idempotent_hint: true
+      open_world_hint: false
     read_only: false
     destructive: true
     idempotent: true
@@ -250,6 +315,11 @@ tools:
         overwrite: {type: boolean, default: false}
         create_parents: {type: boolean, default: false}
       additionalProperties: false
+    annotations:
+      read_only_hint: false
+      destructive_hint: true
+      idempotent_hint: false
+      open_world_hint: false
     read_only: false
     destructive: true
     idempotent: false
@@ -265,6 +335,11 @@ tools:
         offset: {type: integer, minimum: 0, maximum: 1000000, default: 0}
         limit: {type: integer, minimum: 1, maximum: 1000, default: 200}
       additionalProperties: false
+    annotations:
+      read_only_hint: true
+      destructive_hint: false
+      idempotent_hint: true
+      open_world_hint: false
     read_only: true
     destructive: false
     idempotent: true
@@ -285,6 +360,11 @@ tools:
         create_parents: {type: boolean, default: false}
         start_queue_immediately: {type: boolean, default: true}
       additionalProperties: false
+    annotations:
+      read_only_hint: false
+      destructive_hint: true
+      idempotent_hint: false
+      open_world_hint: false
     read_only: false
     destructive: true
     idempotent: false
@@ -306,6 +386,11 @@ tools:
         overwrite: {type: boolean, default: false}
         create_parents: {type: boolean, default: false}
       additionalProperties: false
+    annotations:
+      read_only_hint: false
+      destructive_hint: true
+      idempotent_hint: false
+      open_world_hint: false
     read_only: false
     destructive: true
     idempotent: false
