@@ -37,6 +37,33 @@ def test_skill_is_valid_and_exposes_complete_bounded_contract():
     assert text.count("affinity: any") == 18
 
 
+def test_every_tool_declares_consistent_mcp_annotations():
+    text = (SKILL / "tools.yaml").read_text(encoding="utf-8")
+    blocks = re.split(r"(?=^  - name: )", text, flags=re.MULTILINE)[1:]
+    assert len(blocks) == 18
+    for block in blocks:
+        name = re.search(r"^  - name: ([a-z0-9_]+)$", block, flags=re.MULTILINE).group(1)
+        flags = re.search(
+            r"^    read_only: (true|false)\n"
+            r"    destructive: (true|false)\n"
+            r"    idempotent: (true|false)$",
+            block,
+            flags=re.MULTILINE,
+        )
+        annotations = re.search(
+            r"^    annotations:\n"
+            r"      read_only_hint: (true|false)\n"
+            r"      destructive_hint: (true|false)\n"
+            r"      idempotent_hint: (true|false)\n"
+            r"      open_world_hint: (true|false)$",
+            block,
+            flags=re.MULTILINE,
+        )
+        assert flags is not None, f"{name} is missing top-level boolean flags"
+        assert annotations is not None, f"{name} is missing MCP annotations"
+        assert annotations.groups()[:3] == flags.groups(), f"{name} annotations mismatch flags"
+
+
 def test_skill_scripts_are_typed_entry_points_without_raw_execution():
     manifest = (SKILL / "tools.yaml").read_text(encoding="utf-8")
     combined = ""
