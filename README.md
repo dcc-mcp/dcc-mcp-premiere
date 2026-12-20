@@ -114,11 +114,11 @@ or later is required. Set
 `ADOBEPY_TOKEN` to the bridge token, start the adapter, then verify the
 connected host through DCC Buddy discovery:
 
-The adapter runs outside Premiere and requires an explicit binding to the
-real Premiere process before it starts. Set `DCC_MCP_PREMIERE_DCC_PID` to the
-Premiere PID, or pass `--dcc-pid` to `dcc-mcp-premiere serve`. The adapter
-refuses to start without this binding so `ui-control` cannot target the
-adapter's Python process by accident. Optional
+The adapter runs outside Premiere. Typed Premiere tools remain available when
+Premiere is offline, but `ui-control` requires an explicit binding to the real
+Premiere process. Set `DCC_MCP_PREMIERE_DCC_PID` to the Premiere PID, or pass
+`--dcc-pid` to `dcc-mcp-premiere serve`; without it, `ui-control` is refused so
+it cannot target the adapter's Python process by accident. Optional
 `DCC_MCP_PREMIERE_DCC_WINDOW_TITLE`, `DCC_MCP_PREMIERE_DCC_WINDOW_HANDLE`,
 `--dcc-window-title`, and `--dcc-window-handle` provide additional window
 attestation when available.

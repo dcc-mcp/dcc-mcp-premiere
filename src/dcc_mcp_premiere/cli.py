@@ -18,6 +18,7 @@ except ImportError:  # pragma: no cover - depends on the resolved core version
     capture_bootstrap_errors = None  # type: ignore[assignment]
 
 from .__version__ import __version__
+from .config import _UNSET, PremiereConfig
 from .core_compat import MIN_CORE_VERSION, CoreTooOld, require_core_symbols
 from .install import (
     VERBS,
@@ -51,11 +52,18 @@ def _serve(argv: Sequence[str]) -> int:
     if not os.getenv("ADOBEPY_TOKEN"):
         print("ADOBEPY_TOKEN must be configured in the environment", file=sys.stderr)
         return 10
-    if options.dcc_pid is None and not os.getenv("DCC_MCP_PREMIERE_DCC_PID"):
-        print(
-            "DCC_MCP_PREMIERE_DCC_PID or --dcc-pid must identify the running Premiere process",
-            file=sys.stderr,
+    try:
+        PremiereConfig.from_env(
+            dcc_pid=options.dcc_pid if options.dcc_pid is not None else _UNSET,
+            dcc_window_title=options.dcc_window_title
+            if options.dcc_window_title is not None
+            else _UNSET,
+            dcc_window_handle=options.dcc_window_handle
+            if options.dcc_window_handle is not None
+            else _UNSET,
         )
+    except ValueError as error:
+        print(str(error), file=sys.stderr)
         return 10
     if not os.getenv("ADOBEPY_BROKER_PATH"):
         runtime = runtime_cli_from_receipt()
