@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any, Callable, Optional
 
 from adobe.runtime import BrokerHandle, ensure_broker
-from dcc_mcp_core import DccServerOptions
+from dcc_mcp_core import DccServerOptions, HostExecutionBridge
 from dcc_mcp_core.readiness import AdapterReadinessBinder
 from dcc_mcp_core.server_base import DccServerBase
 
@@ -44,6 +44,11 @@ class PremiereMcpServer(DccServerBase):
         self._bridge_status = PremiereStatus(False, "bridge has not been checked")
         self._watch_stop = threading.Event()
         self._watch_thread: threading.Thread | None = None
+        # Stateful skills such as ui-control must run through the adapter's
+        # persistent in-process executor.  Construct this before the server
+        # discovers or loads any skills so the catalog receives the executor
+        # during core server initialization.
+        self._execution_bridge = HostExecutionBridge()
         options = DccServerOptions.from_env(
             "premiere",
             Path(__file__).resolve().parent / "skills",
@@ -52,6 +57,7 @@ class PremiereMcpServer(DccServerBase):
             server_name="dcc-mcp-premiere",
             server_version=__version__,
             instance_type="gui",
+            execution_bridge=self._execution_bridge,
         )
         super().__init__(options=options)
         self._readiness = AdapterReadinessBinder(self)

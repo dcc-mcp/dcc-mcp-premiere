@@ -1,6 +1,7 @@
 from unittest import mock
 
 from adobe.runtime import BrokerHandle
+from dcc_mcp_core import DccServerOptions
 
 from dcc_mcp_premiere.config import PremiereConfig
 from dcc_mcp_premiere.runtime import PremiereStatus
@@ -86,3 +87,17 @@ def test_server_refuses_implicit_development_token():
             raise AssertionError("server should fail closed without an operator token")
 
     broker_factory.assert_not_called()
+
+
+def test_server_passes_persistent_execution_bridge_before_skill_loading():
+    with mock.patch(
+        "dcc_mcp_premiere.server.DccServerOptions.from_env",
+        wraps=DccServerOptions.from_env,
+    ) as options_factory:
+        server = PremiereMcpServer(
+            gateway_port=0,
+            config=PremiereConfig(token="token", timeout=1.0, poll_interval=60.0),
+        )
+
+    options_factory.assert_called_once()
+    assert options_factory.call_args.kwargs["execution_bridge"] is server._execution_bridge
