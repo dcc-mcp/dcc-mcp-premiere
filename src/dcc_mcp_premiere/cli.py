@@ -18,6 +18,7 @@ except ImportError:  # pragma: no cover - depends on the resolved core version
     capture_bootstrap_errors = None  # type: ignore[assignment]
 
 from .__version__ import __version__
+from .config import _UNSET, PremiereConfig
 from .core_compat import MIN_CORE_VERSION, CoreTooOld, require_core_symbols
 from .install import (
     VERBS,
@@ -44,9 +45,25 @@ def _serve(argv: Sequence[str]) -> int:
     parser = argparse.ArgumentParser(description="Start the DCC-MCP Premiere adapter")
     parser.add_argument("--port", type=int)
     parser.add_argument("--broker-url")
+    parser.add_argument("--dcc-pid", type=int)
+    parser.add_argument("--dcc-window-title")
+    parser.add_argument("--dcc-window-handle", type=int)
     options = parser.parse_args(list(argv))
     if not os.getenv("ADOBEPY_TOKEN"):
         print("ADOBEPY_TOKEN must be configured in the environment", file=sys.stderr)
+        return 10
+    try:
+        PremiereConfig.from_env(
+            dcc_pid=options.dcc_pid if options.dcc_pid is not None else _UNSET,
+            dcc_window_title=options.dcc_window_title
+            if options.dcc_window_title is not None
+            else _UNSET,
+            dcc_window_handle=options.dcc_window_handle
+            if options.dcc_window_handle is not None
+            else _UNSET,
+        )
+    except ValueError as error:
+        print(str(error), file=sys.stderr)
         return 10
     if not os.getenv("ADOBEPY_BROKER_PATH"):
         runtime = runtime_cli_from_receipt()
@@ -61,7 +78,13 @@ def _serve(argv: Sequence[str]) -> int:
             phase="adapter-start",
             log_dir=str(log_dir),
         ):
-            start_server(port=options.port, broker_url=options.broker_url)
+            start_server(
+                port=options.port,
+                broker_url=options.broker_url,
+                dcc_pid=options.dcc_pid,
+                dcc_window_title=options.dcc_window_title,
+                dcc_window_handle=options.dcc_window_handle,
+            )
         log_dir.mkdir(parents=True, exist_ok=True)
         marker = log_dir / "last-success.json"
         marker.write_text(

@@ -5,17 +5,18 @@ from __future__ import annotations
 import logging
 import threading
 from contextlib import suppress
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, Callable, Optional
 
 from adobe.runtime import BrokerHandle, ensure_broker
-from dcc_mcp_core import DccServerOptions
+from dcc_mcp_core import DccServerOptions, HostExecutionBridge
 from dcc_mcp_core.readiness import AdapterReadinessBinder
 from dcc_mcp_core.server_base import DccServerBase
 
 from .__version__ import __version__
 from .capabilities import premiere_capabilities
-from .config import PremiereConfig
+from .config import _UNSET, PremiereConfig
 from .context import collect_context
 from .runtime import PremiereStatus, probe_premiere
 
@@ -33,17 +34,33 @@ class PremiereMcpServer(DccServerBase):
         port: int | None = None,
         *,
         gateway_port: int | None = None,
+        dcc_pid: int | None = None,
+        dcc_window_title: str | None = None,
+        dcc_window_handle: int | None = None,
         config: PremiereConfig | None = None,
         broker_factory: Callable[..., BrokerHandle] = ensure_broker,
         readiness_probe: Callable[..., PremiereStatus] = probe_premiere,
     ) -> None:
         self.adapter_config = config or PremiereConfig.from_env()
+        if dcc_pid is not None:
+            self.adapter_config = replace(self.adapter_config, dcc_pid=dcc_pid)
+        if dcc_window_title is not None:
+            self.adapter_config = replace(self.adapter_config, dcc_window_title=dcc_window_title)
+        if dcc_window_handle is not None:
+            self.adapter_config = replace(self.adapter_config, dcc_window_handle=dcc_window_handle)
         self.broker: BrokerHandle | None = None
         self._broker_factory = broker_factory
         self._readiness_probe = readiness_probe
         self._bridge_status = PremiereStatus(False, "bridge has not been checked")
         self._watch_stop = threading.Event()
         self._watch_thread: threading.Thread | None = None
+        # Stateful skills such as ui-control must run through the adapter's
+        # persistent in-process executor.  Construct this before the server
+        # discovers or loads any skills so the catalog receives the executor
+        # during core server initialization.
+        self._execution_bridge = (
+            HostExecutionBridge() if self.adapter_config.dcc_pid is not None else None
+        )
         options = DccServerOptions.from_env(
             "premiere",
             Path(__file__).resolve().parent / "skills",
@@ -52,13 +69,17 @@ class PremiereMcpServer(DccServerBase):
             server_name="dcc-mcp-premiere",
             server_version=__version__,
             instance_type="gui",
+            dcc_pid=self.adapter_config.dcc_pid,
+            dcc_window_title=self.adapter_config.dcc_window_title,
+            dcc_window_handle=self.adapter_config.dcc_window_handle,
+            execution_bridge=self._execution_bridge,
         )
         super().__init__(options=options)
         self._readiness = AdapterReadinessBinder(self)
         self._readiness.mark_dispatcher_ready(
             True,
-            host_execution_bridge_ready=True,
-            main_thread_executor_ready=True,
+            host_execution_bridge_ready=self._execution_bridge is not None,
+            main_thread_executor_ready=self._execution_bridge is not None,
             dcc_ready=False,
         )
         self.set_context_snapshot_provider(self._context_snapshot)
@@ -127,6 +148,12 @@ class PremiereMcpServer(DccServerBase):
     def get_capabilities(self):
         return premiere_capabilities()
 
+    def load_skill(self, name: str) -> bool:
+        if name == "ui-control" and self._execution_bridge is None:
+            logger.warning("ui-control requires DCC_MCP_PREMIERE_DCC_PID; refusing to load")
+            return False
+        return super().load_skill(name)
+
     def start(self, *, install_atexit_hook: bool = True) -> Any:
         if self.is_running:
             return super().start(install_atexit_hook=install_atexit_hook)
@@ -168,23 +195,40 @@ def start_server(
     *,
     broker_url: str | None = None,
     gateway_port: int | None = None,
+    dcc_pid: int | None = None,
+    dcc_window_title: str | None = None,
+    dcc_window_handle: int | None = None,
     extra_skill_paths: list[str] | None = None,
     include_bundled: bool = True,
 ) -> PremiereMcpServer:
     global _server
     with _server_lock:
         if _server is None or not _server.is_running:
-            config = PremiereConfig.from_env()
+            config = PremiereConfig.from_env(
+                dcc_pid=dcc_pid if dcc_pid is not None else _UNSET,
+                dcc_window_title=dcc_window_title if dcc_window_title is not None else _UNSET,
+                dcc_window_handle=dcc_window_handle if dcc_window_handle is not None else _UNSET,
+            )
             if broker_url is not None:
                 config = PremiereConfig(
                     broker_url=broker_url,
                     token=config.token,
                     broker_path=config.broker_path,
                     target=config.target,
+                    dcc_pid=config.dcc_pid,
+                    dcc_window_title=config.dcc_window_title,
+                    dcc_window_handle=config.dcc_window_handle,
                     timeout=config.timeout,
                     poll_interval=config.poll_interval,
                 )
-            candidate = PremiereMcpServer(port, gateway_port=gateway_port, config=config)
+            candidate = PremiereMcpServer(
+                port,
+                gateway_port=gateway_port,
+                dcc_pid=dcc_pid,
+                dcc_window_title=dcc_window_title,
+                dcc_window_handle=dcc_window_handle,
+                config=config,
+            )
             try:
                 candidate.run_registration(
                     extra_skill_paths=extra_skill_paths,
