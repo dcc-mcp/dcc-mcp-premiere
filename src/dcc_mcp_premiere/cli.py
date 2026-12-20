@@ -44,9 +44,18 @@ def _serve(argv: Sequence[str]) -> int:
     parser = argparse.ArgumentParser(description="Start the DCC-MCP Premiere adapter")
     parser.add_argument("--port", type=int)
     parser.add_argument("--broker-url")
+    parser.add_argument("--dcc-pid", type=int)
+    parser.add_argument("--dcc-window-title")
+    parser.add_argument("--dcc-window-handle", type=int)
     options = parser.parse_args(list(argv))
     if not os.getenv("ADOBEPY_TOKEN"):
         print("ADOBEPY_TOKEN must be configured in the environment", file=sys.stderr)
+        return 10
+    if options.dcc_pid is None and not os.getenv("DCC_MCP_PREMIERE_DCC_PID"):
+        print(
+            "DCC_MCP_PREMIERE_DCC_PID or --dcc-pid must identify the running Premiere process",
+            file=sys.stderr,
+        )
         return 10
     if not os.getenv("ADOBEPY_BROKER_PATH"):
         runtime = runtime_cli_from_receipt()
@@ -61,7 +70,13 @@ def _serve(argv: Sequence[str]) -> int:
             phase="adapter-start",
             log_dir=str(log_dir),
         ):
-            start_server(port=options.port, broker_url=options.broker_url)
+            start_server(
+                port=options.port,
+                broker_url=options.broker_url,
+                dcc_pid=options.dcc_pid,
+                dcc_window_title=options.dcc_window_title,
+                dcc_window_handle=options.dcc_window_handle,
+            )
         log_dir.mkdir(parents=True, exist_ok=True)
         marker = log_dir / "last-success.json"
         marker.write_text(

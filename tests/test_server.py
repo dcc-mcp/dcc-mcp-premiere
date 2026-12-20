@@ -19,6 +19,7 @@ def test_server_uses_host_rpc_for_readiness_and_owned_broker_lifecycle():
         gateway_port=0,
         config=PremiereConfig(
             token="token",
+            dcc_pid=24680,
             broker_path="C:/tools/adobepy.exe",
             timeout=1.0,
             poll_interval=60.0,
@@ -51,7 +52,7 @@ def test_server_rolls_back_broker_when_base_start_fails():
     broker.stop = mock.Mock()
     server = PremiereMcpServer(
         gateway_port=0,
-        config=PremiereConfig(token="token", timeout=1.0, poll_interval=60.0),
+        config=PremiereConfig(token="token", dcc_pid=24680, timeout=1.0, poll_interval=60.0),
         broker_factory=mock.Mock(return_value=broker),
         readiness_probe=mock.Mock(return_value=PremiereStatus(False, "offline")),
     )
@@ -74,7 +75,7 @@ def test_server_refuses_implicit_development_token():
     broker_factory = mock.Mock()
     server = PremiereMcpServer(
         gateway_port=0,
-        config=PremiereConfig(token=None, timeout=1.0, poll_interval=60.0),
+        config=PremiereConfig(token=None, dcc_pid=24680, timeout=1.0, poll_interval=60.0),
         broker_factory=broker_factory,
     )
 
@@ -96,8 +97,33 @@ def test_server_passes_persistent_execution_bridge_before_skill_loading():
     ) as options_factory:
         server = PremiereMcpServer(
             gateway_port=0,
-            config=PremiereConfig(token="token", timeout=1.0, poll_interval=60.0),
+            config=PremiereConfig(token="token", dcc_pid=24680, timeout=1.0, poll_interval=60.0),
         )
 
     options_factory.assert_called_once()
     assert options_factory.call_args.kwargs["execution_bridge"] is server._execution_bridge
+    assert options_factory.call_args.kwargs["dcc_pid"] == 24680
+    assert server.dcc_pid == 24680
+
+
+def test_server_fails_closed_without_real_host_binding():
+    try:
+        PremiereMcpServer(config=PremiereConfig(token="token"))
+    except RuntimeError as error:
+        assert str(error) == (
+            "DCC_MCP_PREMIERE_DCC_PID must identify the running Premiere process; "
+            "ui-control is disabled without an explicit host binding"
+        )
+    else:
+        raise AssertionError("server should refuse an unbound ui-control runtime")
+
+
+def test_server_registers_and_loads_ui_control_with_bound_host():
+    server = PremiereMcpServer(
+        config=PremiereConfig(token="token", dcc_pid=24680, poll_interval=60.0)
+    )
+
+    server.run_registration()
+
+    assert server.load_skill("ui-control") is True
+    assert server.dcc_pid == 24680

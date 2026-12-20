@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import threading
 from contextlib import suppress
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, Callable, Optional
 
@@ -33,11 +34,25 @@ class PremiereMcpServer(DccServerBase):
         port: int | None = None,
         *,
         gateway_port: int | None = None,
+        dcc_pid: int | None = None,
+        dcc_window_title: str | None = None,
+        dcc_window_handle: int | None = None,
         config: PremiereConfig | None = None,
         broker_factory: Callable[..., BrokerHandle] = ensure_broker,
         readiness_probe: Callable[..., PremiereStatus] = probe_premiere,
     ) -> None:
         self.adapter_config = config or PremiereConfig.from_env()
+        if dcc_pid is not None:
+            self.adapter_config = replace(self.adapter_config, dcc_pid=dcc_pid)
+        if dcc_window_title is not None:
+            self.adapter_config = replace(self.adapter_config, dcc_window_title=dcc_window_title)
+        if dcc_window_handle is not None:
+            self.adapter_config = replace(self.adapter_config, dcc_window_handle=dcc_window_handle)
+        if self.adapter_config.dcc_pid is None:
+            raise RuntimeError(
+                "DCC_MCP_PREMIERE_DCC_PID must identify the running Premiere process; "
+                "ui-control is disabled without an explicit host binding"
+            )
         self.broker: BrokerHandle | None = None
         self._broker_factory = broker_factory
         self._readiness_probe = readiness_probe
@@ -57,6 +72,9 @@ class PremiereMcpServer(DccServerBase):
             server_name="dcc-mcp-premiere",
             server_version=__version__,
             instance_type="gui",
+            dcc_pid=self.adapter_config.dcc_pid,
+            dcc_window_title=self.adapter_config.dcc_window_title,
+            dcc_window_handle=self.adapter_config.dcc_window_handle,
             execution_bridge=self._execution_bridge,
         )
         super().__init__(options=options)
@@ -174,6 +192,9 @@ def start_server(
     *,
     broker_url: str | None = None,
     gateway_port: int | None = None,
+    dcc_pid: int | None = None,
+    dcc_window_title: str | None = None,
+    dcc_window_handle: int | None = None,
     extra_skill_paths: list[str] | None = None,
     include_bundled: bool = True,
 ) -> PremiereMcpServer:
@@ -187,10 +208,20 @@ def start_server(
                     token=config.token,
                     broker_path=config.broker_path,
                     target=config.target,
+                    dcc_pid=dcc_pid or config.dcc_pid,
+                    dcc_window_title=dcc_window_title or config.dcc_window_title,
+                    dcc_window_handle=dcc_window_handle or config.dcc_window_handle,
                     timeout=config.timeout,
                     poll_interval=config.poll_interval,
                 )
-            candidate = PremiereMcpServer(port, gateway_port=gateway_port, config=config)
+            candidate = PremiereMcpServer(
+                port,
+                gateway_port=gateway_port,
+                dcc_pid=dcc_pid,
+                dcc_window_title=dcc_window_title,
+                dcc_window_handle=dcc_window_handle,
+                config=config,
+            )
             try:
                 candidate.run_registration(
                     extra_skill_paths=extra_skill_paths,

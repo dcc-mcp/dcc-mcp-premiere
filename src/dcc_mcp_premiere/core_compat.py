@@ -24,6 +24,7 @@ REQUIRED_CORE_SYMBOLS: tuple[tuple[str, str], ...] = (
     ("dcc_mcp_core", "DccCapabilities"),
     ("dcc_mcp_core", "DccContextSnapshot"),
     ("dcc_mcp_core", "DccServerOptions"),
+    ("dcc_mcp_core", "HostExecutionBridge"),
     ("dcc_mcp_core", "validate_skill"),
     ("dcc_mcp_core.install_lifecycle", "inspect_install_root"),
     ("dcc_mcp_core.install_lifecycle", "safe_remove_tree"),
