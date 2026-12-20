@@ -2,6 +2,16 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.8.2](https://github.com/dcc-mcp/dcc-mcp-premiere/compare/v0.8.1...v0.8.2) (2026-12-20)
+
+
+### Bug Fixes
+
+* bind Premiere UI control to host process ([e7a6764](https://github.com/dcc-mcp/dcc-mcp-premiere/commit/e7a676441e8afa4c9d80d1542a36072dc9a2d6ee))
+* keep typed runtime without UI host binding ([cadd8bd](https://github.com/dcc-mcp/dcc-mcp-premiere/commit/cadd8bdeeb4d8d1f6780f8c9f42d15f77df92ff4))
+* register persistent execution bridge ([a9beabb](https://github.com/dcc-mcp/dcc-mcp-premiere/commit/a9beabb0bd215e8ce3fe4a9b1ad6b9be60499d8d))
+* register persistent execution bridge for stateful skills ([a9b2065](https://github.com/dcc-mcp/dcc-mcp-premiere/commit/a9b20656968d130f6fbe73f60b677c4fdaa9ee0a))
+
 ## [0.8.1](https://github.com/dcc-mcp/dcc-mcp-premiere/compare/v0.8.0...v0.8.1) (2026-12-17)
 
 
