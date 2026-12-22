@@ -803,3 +803,19 @@ def test_cli_normalizes_verb_case_before_parsing_flags(tmp_path, monkeypatch):
     assert report["status"] == "planned"
     assert report["verb"] == "install"
     assert not install_root.exists()
+
+
+def test_cli_main_normalizes_verb_case_and_prints_json(tmp_path, monkeypatch, capsys):
+    from dcc_mcp_premiere import cli
+
+    install_root, host = _prepare_lifecycle(tmp_path, monkeypatch)
+
+    code = cli.main(
+        ["INSTALL", "--dcc-path", str(host), "--python", sys.executable, "--json", "--dry-run"]
+    )
+
+    assert code == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["status"] == "planned"
+    assert report["verb"] == "install"
+    assert not install_root.exists()
