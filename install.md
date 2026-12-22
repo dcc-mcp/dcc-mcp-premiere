@@ -1,5 +1,7 @@
 # Install DCC Buddy for Premiere Pro
 
+<!-- install-sop-version: 1 -->
+
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/dcc-buddy-premiere-icon-dark.svg">
   <img align="right" src="docs/assets/dcc-buddy-premiere-icon.svg" width="32" height="32" alt="">
