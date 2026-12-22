@@ -747,3 +747,75 @@ def test_linux_lifecycle_preflight_fails_closed_without_writes(tmp_path, monkeyp
 
 def test_windows_version_resource_words_are_decoded_in_file_version_order():
     assert installer._format_windows_version(25 << 16 | 6, 3 << 16 | 17) == "25.6.3.17"
+
+
+def test_install_runbook_declares_the_sop_version_marker():
+    header = (ROOT / "install.md").read_text(encoding="utf-8")[:4096]
+    assert header.count("<!-- install-sop-version: 1 -->") == 1
+
+
+def test_second_identical_install_converges_without_changing_receipt(tmp_path, monkeypatch):
+    install_root, host = _prepare_lifecycle(tmp_path, monkeypatch)
+    monkeypatch.setattr(
+        installer,
+        "verify_install",
+        lambda *_args: {
+            "directly_usable": True,
+            "failure_stage": None,
+            "failure_reason": None,
+        },
+    )
+    common = ["--dcc-path", str(host), "--python", sys.executable, "--json"]
+
+    first, first_code, _ = installer.run(["install", *common, "--yes"])
+    first_receipt = installer.receipt_path(install_root).read_bytes()
+    first_files = sorted(
+        path.relative_to(installer.plugin_path(install_root)).as_posix()
+        for path in installer.plugin_path(install_root).rglob("*")
+    )
+    second, second_code, _ = installer.run(["install", *common, "--yes"])
+
+    assert first_code == second_code == 0
+    assert first["steps"][-1]["previous_state"] == "fresh"
+    assert second["status"] == "ok"
+    assert second["verify"]["directly_usable"] is True
+    assert installer.receipt_path(install_root).read_bytes() == first_receipt
+    assert (
+        sorted(
+            path.relative_to(installer.plugin_path(install_root)).as_posix()
+            for path in installer.plugin_path(install_root).rglob("*")
+        )
+        == first_files
+    )
+
+
+def test_cli_normalizes_verb_case_before_parsing_flags(tmp_path, monkeypatch):
+    from dcc_mcp_premiere import cli
+
+    install_root, host = _prepare_lifecycle(tmp_path, monkeypatch)
+
+    report, code, as_json = cli.run(
+        ["INSTALL", "--dcc-path", str(host), "--python", sys.executable, "--json", "--dry-run"]
+    )
+
+    assert code == 0
+    assert as_json is True
+    assert report["status"] == "planned"
+    assert report["verb"] == "install"
+    assert not install_root.exists()
+
+
+def test_cli_main_normalizes_verb_case_and_prints_json(tmp_path, monkeypatch, capsys):
+    from dcc_mcp_premiere import cli
+
+    install_root, host = _prepare_lifecycle(tmp_path, monkeypatch)
+
+    code = cli.main(
+        ["INSTALL", "--dcc-path", str(host), "--python", sys.executable, "--json", "--dry-run"]
+    )
+
+    assert code == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["status"] == "planned"
+    assert report["verb"] == "install"
+    assert not install_root.exists()

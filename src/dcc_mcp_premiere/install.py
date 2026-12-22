@@ -1123,7 +1123,10 @@ def _parser() -> argparse.ArgumentParser:
 
 
 def run(argv: Sequence[str]) -> tuple[dict[str, Any], int, bool]:
-    args = _parser().parse_args(list(argv))
+    resolved = list(argv)
+    if resolved:
+        resolved[0] = resolved[0].lower()
+    args = _parser().parse_args(resolved)
     report: Optional[dict[str, Any]] = None
     try:
         report = plan(args.verb, args.dcc_path, args.python)

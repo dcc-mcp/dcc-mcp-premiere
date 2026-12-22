@@ -109,6 +109,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     if resolved and resolved[0] in {"-h", "--help"}:
         print("usage: dcc-mcp-premiere {install,status,verify,uninstall,upgrade,serve} [options]")
         return 0
+    if resolved:
+        resolved[0] = resolved[0].lower()
     if resolved and resolved[0] == "serve":
         return _serve(resolved[1:])
     if not resolved:
