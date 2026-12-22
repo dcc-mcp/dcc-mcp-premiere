@@ -2,6 +2,13 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.8.3](https://github.com/dcc-mcp/dcc-mcp-premiere/compare/v0.8.2...v0.8.3) (2026-12-22)
+
+
+### Bug Fixes
+
+* **install:** normalize lifecycle verb case and declare SOP version ([#51](https://github.com/dcc-mcp/dcc-mcp-premiere/issues/51)) ([738ca87](https://github.com/dcc-mcp/dcc-mcp-premiere/commit/738ca879b8ab3d784c746d54471032126239ee71))
+
 ## [0.8.2](https://github.com/dcc-mcp/dcc-mcp-premiere/compare/v0.8.1...v0.8.2) (2026-12-20)
 
 
