@@ -65,6 +65,15 @@ path for acquiring and generating a bridge.
 7. Use `export_frame` for a verified still. `queue_sequence_export` reports a
    queued AME job; it does not claim the encoded media is complete.
 
+Write and export tools accept optional `expected_project_guid` and
+`expected_project_path` pre-flight guards (values from `inspect_project`) and
+refuse before mutating when the active project no longer matches. Because copied
+projects can share the same GUID, prefer passing both the GUID and the project
+path together; when an older bridge cannot return a valid GUID, pass
+`expected_project_path` alone. Because the pinned `adobepy` RPC does not carry
+project identity into host write calls, these checks guard against stale state
+at call entry rather than concurrent manual project switches mid-call.
+
 ## Path policy
 
 Media imports must be inside `DCC_MCP_PREMIERE_ALLOWED_INPUT_ROOTS`. Project,
