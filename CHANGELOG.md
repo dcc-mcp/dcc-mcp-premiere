@@ -2,6 +2,14 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.9.0](https://github.com/dcc-mcp/dcc-mcp-premiere/compare/v0.8.3...v0.9.0) (2026-12-23)
+
+
+### Features
+
+* **operations:** add optional expected project guards to write tools ([3565d0f](https://github.com/dcc-mcp/dcc-mcp-premiere/commit/3565d0f2e102501ed32e458f20180cf1fcd0fdb9))
+* **operations:** add optional expected project guards to write tools ([53a8a6e](https://github.com/dcc-mcp/dcc-mcp-premiere/commit/53a8a6e077288e88d80d2fef010b3e392929648b))
+
 ## [0.8.3](https://github.com/dcc-mcp/dcc-mcp-premiere/compare/v0.8.2...v0.8.3) (2026-12-22)
 
 
