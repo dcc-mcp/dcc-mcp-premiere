@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import hashlib
 import math
+import ntpath
 import os
+import posixpath
 import re
 import time
 from collections import deque
@@ -32,6 +34,8 @@ MAX_TOTAL_IMPORT_BYTES = 256 * 1024 * 1024 * 1024
 HASH_CHUNK_BYTES = 1024 * 1024
 FRAME_EXTENSIONS = {".jpeg", ".jpg", ".png", ".tif", ".tiff"}
 SAFE_EXPORT_EXTENSION = re.compile(r"^\.[a-z0-9]{1,10}$")
+_WINDOWS_DRIVE_RE = re.compile(r"^[A-Za-z]:[\\/]")
+_ASCII_UPPER_TABLE = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
 
 
 class PremiereOperationError(ValueError):
@@ -46,6 +50,64 @@ def _project(app: Any) -> Any:
     project = app.project
     if project is None:
         raise PremiereOperationError("Premiere has no active project")
+    return project
+
+
+def _comparable_path(value: str) -> str:
+    """Normalize Windows long-path prefixes and separators for project-path comparison.
+
+    Avoids ``str.casefold()`` so Unicode sequences like ``ß`` and ``ss`` are never
+    merged, and avoids collapsing ``..`` segments that may cross symlinks.
+    """
+    cleaned = value.strip()
+    slashed = cleaned.replace("/", "\\")
+    upper = slashed.upper()
+    is_windows = False
+    if upper.startswith("\\\\?\\UNC\\"):
+        cleaned = "\\\\" + slashed[8:]
+        is_windows = True
+    elif slashed.startswith("\\\\?\\"):
+        cleaned = slashed[4:]
+        is_windows = True
+    elif slashed.startswith("\\\\") or _WINDOWS_DRIVE_RE.match(slashed):
+        cleaned = slashed
+        is_windows = True
+    if is_windows:
+        normalized = cleaned if ".." in cleaned.split("\\") else ntpath.normpath(cleaned)
+        return normalized.translate(_ASCII_UPPER_TABLE)
+    return cleaned if ".." in cleaned.split("/") else posixpath.normpath(cleaned)
+
+
+def _parse_expected_project(
+    guid: Optional[str], path: Optional[str]
+) -> tuple[Optional[str], Optional[str]]:
+    expected_guid = _text(guid, "expected_project_guid", 256) if guid is not None else None
+    expected_path = (
+        _comparable_path(_text(path, "expected_project_path", 4096)) if path is not None else None
+    )
+    return expected_guid, expected_path
+
+
+def _check_project(
+    project: Any, expected_guid: Optional[str], expected_path: Optional[str]
+) -> None:
+    if expected_guid is not None:
+        actual_guid = project.guid.strip() if isinstance(project.guid, str) else ""
+        if not actual_guid or actual_guid != expected_guid:
+            raise PremiereOperationError(
+                f"the active project is {project.name!r} (guid {project.guid!r}), not the expected project; nothing was changed"
+            )
+    if expected_path is not None:
+        actual_raw = project.path.strip() if isinstance(project.path, str) else ""
+        if not actual_raw or _comparable_path(actual_raw) != expected_path:
+            raise PremiereOperationError(
+                f"the active project is {project.path!r}, not the expected project; nothing was changed"
+            )
+
+
+def _guarded_project(app: Any, expected_guid: Optional[str], expected_path: Optional[str]) -> Any:
+    project = _project(app)
+    _check_project(project, expected_guid, expected_path)
     return project
 
 
@@ -319,7 +381,7 @@ def _allowed_path(
     return path
 
 
-def _prepare_output(
+def _validate_output(
     value: str,
     *,
     extensions: Optional[set[str]],
@@ -339,6 +401,14 @@ def _prepare_output(
         raise PremiereOperationError("output already exists; set overwrite=true to replace it")
     if path.exists() and not path.is_file():
         raise PremiereOperationError("output path exists but is not a file")
+    if not path.parent.exists() and not create_parents:
+        raise PremiereOperationError("output parent directory does not exist")
+    if path.parent.exists() and not path.parent.is_dir():
+        raise PremiereOperationError("output parent is not a directory")
+    return path
+
+
+def _ensure_output_parent(path: Path, *, create_parents: bool) -> Path:
     if not path.parent.exists():
         if not create_parents:
             raise PremiereOperationError("output parent directory does not exist")
@@ -346,6 +416,22 @@ def _prepare_output(
     if not path.parent.is_dir():
         raise PremiereOperationError("output parent is not a directory")
     return path
+
+
+def _prepare_output(
+    value: str,
+    *,
+    extensions: Optional[set[str]],
+    overwrite: bool,
+    create_parents: bool,
+) -> Path:
+    path = _validate_output(
+        value,
+        extensions=extensions,
+        overwrite=overwrite,
+        create_parents=create_parents,
+    )
+    return _ensure_output_parent(path, create_parents=create_parents)
 
 
 def _sha256(path: Path) -> str:
@@ -1040,11 +1126,20 @@ def get_media_frame_rate(
 
 
 def create_bin(
-    *, name: str, parent: Any = None, make_unique: bool = True, app_factory=Premiere
+    *,
+    name: str,
+    parent: Any = None,
+    make_unique: bool = True,
+    expected_project_guid: Optional[str] = None,
+    expected_project_path: Optional[str] = None,
+    app_factory=Premiere,
 ) -> dict[str, Any]:
+    expected_guid, expected_path = _parse_expected_project(
+        expected_project_guid, expected_project_path
+    )
     if not isinstance(make_unique, bool):
         raise PremiereOperationError("make_unique must be a boolean")
-    project = _project(_app(app_factory))
+    project = _guarded_project(_app(app_factory), expected_guid, expected_path)
     parent_item = (
         project.root_item if parent is None else _project_item(project, parent, require_bin=True)
     )
@@ -1063,8 +1158,13 @@ def import_media(
     paths: Sequence[str],
     target_bin: Any = None,
     as_numbered_stills: bool = False,
+    expected_project_guid: Optional[str] = None,
+    expected_project_path: Optional[str] = None,
     app_factory=Premiere,
 ) -> dict[str, Any]:
+    expected_guid, expected_path = _parse_expected_project(
+        expected_project_guid, expected_project_path
+    )
     if not isinstance(paths, list) or not paths:
         raise PremiereOperationError("paths must be a non-empty array")
     if len(paths) > MAX_MEDIA_FILES:
@@ -1088,7 +1188,7 @@ def import_media(
         total_bytes += size
     if total_bytes > MAX_TOTAL_IMPORT_BYTES:
         raise PremiereOperationError("combined media input exceeds 256 GiB")
-    project = _project(_app(app_factory))
+    project = _guarded_project(_app(app_factory), expected_guid, expected_path)
     bin_item = (
         project.root_item
         if target_bin is None
@@ -1109,8 +1209,16 @@ def import_media(
 
 
 def create_sequence(
-    *, name: str, preset_path: Optional[str] = None, app_factory=Premiere
+    *,
+    name: str,
+    preset_path: Optional[str] = None,
+    expected_project_guid: Optional[str] = None,
+    expected_project_path: Optional[str] = None,
+    app_factory=Premiere,
 ) -> dict[str, Any]:
+    expected_guid, expected_path = _parse_expected_project(
+        expected_project_guid, expected_project_path
+    )
     preset = None
     if preset_path is not None:
         preset = _allowed_path(
@@ -1120,7 +1228,7 @@ def create_sequence(
             must_exist=True,
             extensions={".sqpreset"},
         )
-    created = _project(_app(app_factory)).create_sequence(
+    created = _guarded_project(_app(app_factory), expected_guid, expected_path).create_sequence(
         _text(name, "name", 256),
         preset_path=str(preset) if preset is not None else None,
         command_name="DCC-MCP create sequence",
@@ -1137,11 +1245,16 @@ def _edit_project_item(
     video_track: int = 0,
     audio_track: int = 0,
     limit_shift: bool = False,
+    expected_project_guid: Optional[str] = None,
+    expected_project_path: Optional[str] = None,
     app_factory=Premiere,
 ) -> dict[str, Any]:
+    expected_guid, expected_path = _parse_expected_project(
+        expected_project_guid, expected_project_path
+    )
     if not isinstance(limit_shift, bool):
         raise PremiereOperationError("limit_shift must be a boolean")
-    project = _project(_app(app_factory))
+    project = _guarded_project(_app(app_factory), expected_guid, expected_path)
     target_sequence = _sequence(project, sequence)
     item = _project_item(project, project_item)
     seconds = _number(time, "time")
@@ -1191,9 +1304,14 @@ def create_marker(
     comments: Optional[str] = None,
     duration: Optional[float] = None,
     marker_type: Optional[str] = None,
+    expected_project_guid: Optional[str] = None,
+    expected_project_path: Optional[str] = None,
     app_factory=Premiere,
 ) -> dict[str, Any]:
-    value = _sequence(_project(_app(app_factory)), sequence)
+    expected_guid, expected_path = _parse_expected_project(
+        expected_project_guid, expected_project_path
+    )
+    value = _sequence(_guarded_project(_app(app_factory), expected_guid, expected_path), sequence)
     clean_comments = _text(comments, "comments", MAX_COMMENT) if comments is not None else None
     clean_type = _text(marker_type, "marker_type", 64) if marker_type is not None else None
     marker = value.create_marker(
@@ -1207,8 +1325,18 @@ def create_marker(
     return {"marker": _marker_data(marker), "created": True}
 
 
-def save_project(*, app_factory=Premiere) -> dict[str, Any]:
-    saved = _project(_app(app_factory)).save(command_name="DCC-MCP save project")
+def save_project(
+    *,
+    expected_project_guid: Optional[str] = None,
+    expected_project_path: Optional[str] = None,
+    app_factory=Premiere,
+) -> dict[str, Any]:
+    expected_guid, expected_path = _parse_expected_project(
+        expected_project_guid, expected_project_path
+    )
+    saved = _guarded_project(_app(app_factory), expected_guid, expected_path).save(
+        command_name="DCC-MCP save project"
+    )
     path = Path(saved.path).resolve(strict=False) if saved.path else None
     evidence = _file_evidence(path) if path is not None and path.is_file() else None
     return {
@@ -1224,16 +1352,23 @@ def save_project_as(
     path: str,
     overwrite: bool = False,
     create_parents: bool = False,
+    expected_project_guid: Optional[str] = None,
+    expected_project_path: Optional[str] = None,
     app_factory=Premiere,
 ) -> dict[str, Any]:
-    target = _prepare_output(
+    expected_guid, expected_path = _parse_expected_project(
+        expected_project_guid, expected_project_path
+    )
+    target = _validate_output(
         path,
         extensions={".prproj"},
         overwrite=overwrite,
         create_parents=create_parents,
     )
+    project = _guarded_project(_app(app_factory), expected_guid, expected_path)
+    _ensure_output_parent(target, create_parents=create_parents)
     previous = _file_state(target)
-    saved = _project(_app(app_factory)).save_as(str(target), command_name="DCC-MCP save project as")
+    saved = project.save_as(str(target), command_name="DCC-MCP save project as")
     evidence = _verified_changed_output(target, previous)
     return {"project": _project_data(saved), "saved": True, "file": evidence}
 
@@ -1271,8 +1406,13 @@ def queue_sequence_export(
     overwrite: bool = False,
     create_parents: bool = False,
     start_queue_immediately: bool = True,
+    expected_project_guid: Optional[str] = None,
+    expected_project_path: Optional[str] = None,
     app_factory=Premiere,
 ) -> dict[str, Any]:
+    expected_guid, expected_path = _parse_expected_project(
+        expected_project_guid, expected_project_path
+    )
     if not isinstance(start_queue_immediately, bool):
         raise PremiereOperationError("start_queue_immediately must be a boolean")
     preset = _allowed_path(
@@ -1283,7 +1423,7 @@ def queue_sequence_export(
         extensions={".epr"},
     )
     app = _app(app_factory)
-    target_sequence = _sequence(_project(app), sequence)
+    target_sequence = _sequence(_guarded_project(app, expected_guid, expected_path), sequence)
     raw_extension = app.encoder.get_export_file_extension(target_sequence, str(preset))
     extension = str(raw_extension).strip().lower() if raw_extension else ""
     if extension and not extension.startswith("."):
@@ -1327,8 +1467,13 @@ def export_frame(
     height: Optional[int] = None,
     overwrite: bool = False,
     create_parents: bool = False,
+    expected_project_guid: Optional[str] = None,
+    expected_project_path: Optional[str] = None,
     app_factory=Premiere,
 ) -> dict[str, Any]:
+    expected_guid, expected_path = _parse_expected_project(
+        expected_project_guid, expected_project_path
+    )
     if (width is None) != (height is None):
         raise PremiereOperationError("width and height must be provided together")
     if width is not None:
@@ -1336,17 +1481,19 @@ def export_frame(
         height = _integer(height, "height", 1, 16_384)
         if width * height > 100_000_000:
             raise PremiereOperationError("frame dimensions exceed 100 million pixels")
-    target = _prepare_output(
+    frame_time = _number(time, "time")
+    target = _validate_output(
         output_path,
         extensions=FRAME_EXTENSIONS,
         overwrite=overwrite,
         create_parents=create_parents,
     )
+    value = _sequence(_guarded_project(_app(app_factory), expected_guid, expected_path), sequence)
+    _ensure_output_parent(target, create_parents=create_parents)
     previous = _file_state(target)
-    value = _sequence(_project(_app(app_factory)), sequence)
     job = value.export_frame(
         str(target),
-        time=_number(time, "time"),
+        time=frame_time,
         width=width,
         height=height,
         command_name="DCC-MCP export frame",

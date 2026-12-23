@@ -496,3 +496,312 @@ def test_inspect_project_does_not_swallow_transport_errors(facade):
     app.project.selected_items = Disconnected()
     with pytest.raises(BrokerConnectionError, match="broker disconnected"):
         operations.inspect_project(app_factory=factory)
+
+
+def _write_tool_calls(tmp_path, monkeypatch, *, create_parents=False):
+    media = tmp_path / "guard-shot.mov"
+    media.write_bytes(b"media")
+    seq_preset = tmp_path / "guard.sqpreset"
+    seq_preset.write_text("preset", encoding="utf-8")
+    enc_preset = tmp_path / "guard.epr"
+    enc_preset.write_text("preset", encoding="utf-8")
+    monkeypatch.setenv("DCC_MCP_PREMIERE_ALLOWED_INPUT_ROOTS", str(tmp_path))
+    monkeypatch.setenv("DCC_MCP_PREMIERE_ALLOWED_OUTPUT_ROOTS", str(tmp_path))
+    monkeypatch.setenv("DCC_MCP_PREMIERE_ALLOWED_PRESET_ROOTS", str(tmp_path))
+    nested = tmp_path / "missing-parent"
+    return {
+        "create_bin": {"name": "guard-bin"},
+        "import_media": {"paths": [str(media)]},
+        "create_sequence": {"name": "guard-seq", "preset_path": str(seq_preset)},
+        "insert_project_item": {"project_item": "item-1"},
+        "overwrite_project_item": {"project_item": "item-1"},
+        "create_marker": {"name": "guard-marker", "start": 1.0},
+        "save_project": {},
+        "save_project_as": {
+            "path": str(nested / "copy.prproj")
+            if create_parents
+            else str(tmp_path / "copy.prproj"),
+            "create_parents": create_parents,
+        },
+        "queue_sequence_export": {
+            "output_path": str(nested / "out.mp4") if create_parents else str(tmp_path / "out.mp4"),
+            "preset_path": str(enc_preset),
+            "create_parents": create_parents,
+        },
+        "export_frame": {
+            "output_path": str(nested / "frame.png")
+            if create_parents
+            else str(tmp_path / "frame.png"),
+            "time": 0.0,
+            "create_parents": create_parents,
+        },
+    }
+
+
+def test_every_write_tool_rejects_mismatched_expected_project(tmp_path, monkeypatch, facade):
+    app, factory = facade
+    calls = _write_tool_calls(tmp_path, monkeypatch, create_parents=True)
+    initial_children = len(app.project.root_item.children)
+    initial_sequences = len(app.project.sequences)
+    initial_markers = len(app.project.active_sequence.markers)
+    initial_edits = len(app.project.active_sequence.edits)
+    project_file = Path(app.project.path)
+    extension_calls = []
+    side_effect_calls = []
+    app.encoder.get_export_file_extension = lambda _seq, _preset: (
+        extension_calls.append(True) or "mp4"
+    )
+    app.project.save_as = lambda *_args, **_kwargs: side_effect_calls.append("save_as")
+    app.project.active_sequence.export = lambda *_args, **_kwargs: side_effect_calls.append(
+        "export"
+    )
+    app.project.active_sequence.export_frame = lambda *_args, **_kwargs: side_effect_calls.append(
+        "export_frame"
+    )
+
+    for name, kwargs in calls.items():
+        with pytest.raises(
+            operations.PremiereOperationError, match="not the expected project; nothing was changed"
+        ):
+            getattr(operations, name)(
+                expected_project_guid="other-guid",
+                app_factory=factory,
+                **kwargs,
+            )
+        with pytest.raises(
+            operations.PremiereOperationError, match="not the expected project; nothing was changed"
+        ):
+            getattr(operations, name)(
+                expected_project_path="C:/elsewhere/other.prproj",
+                app_factory=factory,
+                **kwargs,
+            )
+
+    assert len(app.project.root_item.children) == initial_children
+    assert len(app.project.sequences) == initial_sequences
+    assert len(app.project.active_sequence.markers) == initial_markers
+    assert len(app.project.active_sequence.edits) == initial_edits
+    assert not project_file.exists()
+    assert not (tmp_path / "missing-parent").exists()
+    assert extension_calls == []
+    assert side_effect_calls == []
+
+
+def test_expected_project_guards_allow_matching_and_require_both_when_given(facade):
+    app, factory = facade
+    expected_path = app.project.path
+
+    assert (
+        operations.create_marker(
+            name="guid-only",
+            start=1.0,
+            expected_project_guid=app.project.guid,
+            app_factory=factory,
+        )["created"]
+        is True
+    )
+    assert (
+        operations.create_marker(
+            name="path-only",
+            start=2.0,
+            expected_project_path=expected_path,
+            app_factory=factory,
+        )["created"]
+        is True
+    )
+    assert (
+        operations.create_marker(
+            name="both-match",
+            start=3.0,
+            expected_project_guid=app.project.guid,
+            expected_project_path=expected_path,
+            app_factory=factory,
+        )["created"]
+        is True
+    )
+
+    marker_count = len(app.project.active_sequence.markers)
+    with pytest.raises(
+        operations.PremiereOperationError, match="not the expected project; nothing was changed"
+    ):
+        operations.create_marker(
+            name="path-mismatch",
+            start=4.0,
+            expected_project_guid=app.project.guid,
+            expected_project_path="C:/elsewhere/other.prproj",
+            app_factory=factory,
+        )
+    with pytest.raises(
+        operations.PremiereOperationError, match="not the expected project; nothing was changed"
+    ):
+        operations.create_marker(
+            name="guid-mismatch",
+            start=4.0,
+            expected_project_guid="other-guid",
+            expected_project_path=expected_path,
+            app_factory=factory,
+        )
+    assert len(app.project.active_sequence.markers) == marker_count
+
+
+def test_expected_project_path_matches_windows_long_prefix_on_all_platforms(facade):
+    app, factory = facade
+    app.project.path = r"\\?\E:\proj\active.prproj"
+
+    assert (
+        operations.create_marker(
+            name="long-prefix-match",
+            start=1.0,
+            expected_project_path="E:/proj/active.prproj",
+            app_factory=factory,
+        )["created"]
+        is True
+    )
+
+
+def test_matching_output_tools_create_parents_and_invalid_time_does_not(
+    tmp_path, monkeypatch, facade
+):
+    app, factory = facade
+    enc_preset = tmp_path / "guard.epr"
+    enc_preset.write_text("preset", encoding="utf-8")
+    monkeypatch.setenv("DCC_MCP_PREMIERE_ALLOWED_OUTPUT_ROOTS", str(tmp_path))
+    monkeypatch.setenv("DCC_MCP_PREMIERE_ALLOWED_PRESET_ROOTS", str(tmp_path))
+
+    bad_parent = tmp_path / "bad-time-parent"
+    with pytest.raises(operations.PremiereOperationError, match="time"):
+        operations.export_frame(
+            output_path=str(bad_parent / "frame.png"),
+            time=-1.0,
+            create_parents=True,
+            expected_project_guid=app.project.guid,
+            app_factory=factory,
+        )
+    assert not bad_parent.exists()
+
+    save_parent = tmp_path / "save-parent"
+    assert (
+        operations.save_project_as(
+            path=str(save_parent / "copy.prproj"),
+            create_parents=True,
+            expected_project_guid=app.project.guid,
+            expected_project_path=app.project.path,
+            app_factory=factory,
+        )["saved"]
+        is True
+    )
+    assert save_parent.is_dir()
+
+    queue_parent = tmp_path / "queue-parent"
+    assert (
+        operations.queue_sequence_export(
+            output_path=str(queue_parent / "out.mp4"),
+            preset_path=str(enc_preset),
+            create_parents=True,
+            expected_project_guid=app.project.guid,
+            expected_project_path=app.project.path,
+            app_factory=factory,
+        )["queued"]
+        is True
+    )
+    assert queue_parent.is_dir()
+
+    frame_parent = tmp_path / "frame-parent"
+    assert (
+        operations.export_frame(
+            output_path=str(frame_parent / "frame.png"),
+            time=0.0,
+            create_parents=True,
+            expected_project_guid=app.project.guid,
+            expected_project_path=app.project.path,
+            app_factory=factory,
+        )["exported"]
+        is True
+    )
+    assert frame_parent.is_dir()
+
+
+def test_comparable_path_normalizes_windows_and_posix_paths():
+    assert (
+        operations._comparable_path(r"\\?\E:\proj\a.prproj")
+        == operations._comparable_path("E:/proj/a.prproj")
+        == operations._comparable_path(r"e:\proj\.\a.prproj")
+    )
+    assert (
+        operations._comparable_path(r"\\?\UNC\srv\share\a.prproj")
+        == operations._comparable_path(r"\\?\UNC/srv/share/a.prproj")
+        == operations._comparable_path(r"\\?\unc\SRV\share\a.prproj")
+        == operations._comparable_path(r"\\srv\share\a.prproj")
+        == operations._comparable_path("//srv/share/a.prproj")
+    )
+    assert operations._comparable_path("//?/C:/proj/a.prproj") == operations._comparable_path(
+        r"C:\proj\a.prproj"
+    )
+    assert operations._comparable_path(r"C:\Straße\a.prproj") != operations._comparable_path(
+        r"C:\Strasse\a.prproj"
+    )
+    assert operations._comparable_path("/Users/editor/a.prproj") == operations._comparable_path(
+        "/Users/editor/./a.prproj"
+    )
+    assert operations._comparable_path("/mnt/link/../a.prproj") != operations._comparable_path(
+        "/mnt/a.prproj"
+    )
+    assert operations._comparable_path(r"E:\proj\sub\..\a.prproj") != operations._comparable_path(
+        r"E:\proj\a.prproj"
+    )
+    assert operations._comparable_path("/Users/editor/A.prproj") != operations._comparable_path(
+        "/Users/editor/a.prproj"
+    )
+
+
+@pytest.mark.parametrize("missing_path", [None, "", "   ", 123, False, {}])
+def test_missing_or_invalid_project_path_does_not_match_expected_path(facade, missing_path):
+    app, factory = facade
+    app.project.path = missing_path
+
+    for expected in (".", "123", "False", "{}", "E:/proj/active.prproj"):
+        with pytest.raises(
+            operations.PremiereOperationError, match="not the expected project; nothing was changed"
+        ):
+            operations.create_bin(
+                name="blocked",
+                expected_project_path=expected,
+                app_factory=factory,
+            )
+
+
+@pytest.mark.parametrize("missing_guid", [None, "", "   ", 123, False, {}])
+def test_missing_or_invalid_project_guid_does_not_match_expected_guid(facade, missing_guid):
+    app, factory = facade
+    app.project.guid = missing_guid
+
+    for expected in ("None", "123", "False", "{}", "guid-1"):
+        with pytest.raises(
+            operations.PremiereOperationError, match="not the expected project; nothing was changed"
+        ):
+            operations.create_bin(
+                name="blocked",
+                expected_project_guid=expected,
+                app_factory=factory,
+            )
+
+
+@pytest.mark.parametrize(
+    "guard_kwargs",
+    [
+        {"expected_project_guid": ""},
+        {"expected_project_guid": "   "},
+        {"expected_project_guid": 123},
+        {"expected_project_guid": "g" * 257},
+        {"expected_project_path": ""},
+        {"expected_project_path": "   "},
+        {"expected_project_path": 123},
+        {"expected_project_path": "p" * 4097},
+    ],
+)
+def test_invalid_expected_project_guards_fail_before_connecting(guard_kwargs):
+    def fail_if_called():
+        raise AssertionError("invalid expected project guards must not connect to Premiere")
+
+    with pytest.raises(operations.PremiereOperationError):
+        operations.create_bin(name="b", app_factory=fail_if_called, **guard_kwargs)

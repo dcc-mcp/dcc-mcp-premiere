@@ -7,8 +7,8 @@ from dcc_mcp_premiere.skill_support import invoke
 
 
 @skill_entry
-def main(**_kwargs):
-    return invoke("Premiere project saved.", save_project)
+def main(**kwargs):
+    return invoke("Premiere project saved.", save_project, **kwargs)
 
 
 if __name__ == "__main__":
