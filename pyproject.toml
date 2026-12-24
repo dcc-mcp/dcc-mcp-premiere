@@ -16,7 +16,7 @@ classifiers = ["Development Status :: 3 - Alpha", "License :: OSI Approved :: MI
 # wheel, so importing the core (and therefore the adapter CLI) raises
 # ModuleNotFoundError. Exclude only that release: 0.22.4 and earlier are clean,
 # and the upstream fix will land in 0.22.6+, which this bound still admits.
-dependencies = ["adobepy==0.12.0", "dcc-mcp-core>=0.22.2,!=0.22.5,<1.0.0"]
+dependencies = ["adobepy==0.17.0", "dcc-mcp-core>=0.22.2,!=0.22.5,<1.0.0"]
 
 [project.urls]
 Homepage = "https://github.com/dcc-mcp/dcc-mcp-premiere"

@@ -17,7 +17,7 @@ default and does not automate Adobe UXP Developer Tool or the Premiere UI.
 
 - Adobe Premiere Pro 25.6 or newer with UXP support.
 - Python 3.9 or newer containing `dcc-mcp-premiere` and
-  `dcc-mcp-core>=0.22.2,<1.0.0`.
+  `dcc-mcp-core>=0.22.2,!=0.22.5,<1.0.0`.
 - `ADOBEPY_TOKEN` set in the environment. Reuse the same private local token for
   the broker and UXP plugin; it is never written to reports or receipts.
 - Adobe UXP Developer Tool only for the adapter-owned manual loading path; it is
@@ -68,13 +68,14 @@ remains the production path for packaged installs, generated bridge builds,
 upgrades, receipts, and uninstall.
 
 Windows x64 is the complete supported path. The installer acquires only the pinned
-`adobepy` 0.12.0 runtime archive and verifies SHA-256
-`b7c4923b474f01447f6f05666a8bd48c0beb4e0b7409b2842e1b506d1f12b48a`.
-macOS host discovery is supported, but adobepy 0.12.0 publishes no macOS runtime
-bundle; set `DCC_MCP_PREMIERE_ADOBEPY` to an operator-installed compatible CLI.
+`adobepy` 0.17.0 runtime archive and verifies SHA-256
+`0630b0d458a8273f5d9cc665d39dab2b375e9ddd3b9b843f20bbcb0f989cbedc`.
+macOS host discovery is supported, but the installer only auto-acquires the pinned
+Windows x64 runtime archive; on macOS, set `DCC_MCP_PREMIERE_ADOBEPY` to an
+operator-installed compatible CLI.
 Premiere and UXP are unavailable on Linux, so Linux fails preflight without writes.
 
-The Python SDK and installer runtime are paired at adobepy 0.12.0. Compatibility
+The Python SDK and installer runtime are paired at adobepy 0.17.0. Compatibility
 tests use the published SDK's real Premiere version-RPC path with synthetic
 transport responses. The existing readiness probe checks capabilities and a
 version RPC; this dependency migration does not add exact host/broker identity
@@ -84,9 +85,9 @@ attestation or claim licensed live Premiere validation.
 
 | Adapter | Core | Premiere Pro / UXP | Python | Platform |
 |---|---|---|---|---|
-| 0.10.0 <!-- x-release-please-version --> | >=0.22.2,<1.0.0 | >=25.6.0 / manifest v5 | >=3.9 | Windows x64 |
-| 0.10.0 <!-- x-release-please-version --> | >=0.22.2,<1.0.0 | >=25.6.0 / manifest v5 | >=3.9 | macOS, operator-provided adobepy CLI |
-| 0.10.0 <!-- x-release-please-version --> | >=0.22.2,<1.0.0 | unavailable | >=3.9 | Linux unsupported |
+| 0.10.0 <!-- x-release-please-version --> | >=0.22.2,!=0.22.5,<1.0.0 | >=25.6.0 / manifest v5 | >=3.9 | Windows x64 |
+| 0.10.0 <!-- x-release-please-version --> | >=0.22.2,!=0.22.5,<1.0.0 | >=25.6.0 / manifest v5 | >=3.9 | macOS, operator-provided adobepy CLI |
+| 0.10.0 <!-- x-release-please-version --> | >=0.22.2,!=0.22.5,<1.0.0 | unavailable | >=3.9 | Linux unsupported |
 
 The core floor is the lowest release that ships every symbol the adapter imports
 (`capture_bootstrap_errors` since 0.19.90, `deployment.validate_install_sop_report`

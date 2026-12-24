@@ -786,7 +786,7 @@ def get_media_frame_rate(
                 pass
 
     try:
-        # Pinned adobepy 0.12.0 structured DOM path: module -> static Project
+        # Pinned adobepy 0.17.0 structured DOM path: module -> static Project
         # class -> getActiveProject()/getRootItem(). Static casts come from the
         # same module, mirroring the documented Premiere UXP object model.
         module = track(dom.root("module"))
@@ -1559,13 +1559,13 @@ def _set_sequence_settings(
 
     Premiere 25.6+ UXP exposes ``SequenceSettings`` getter/setter methods and
     applies them via ``sequence.createSetSettingsAction(settings)`` followed by
-    ``app.executeCommand(action)``. adobepy 0.12.0 does not publish that
-    transaction, so unsupported hosts return ``applied=False`` with an explicit
+    ``app.executeCommand(action)``. When the active adobepy/host runtime does
+    not expose that transaction, return ``applied=False`` with an explicit
     reason rather than issuing invalid calls or claiming an unverified write.
     """
     unsupported = {
         "applied": False,
-        "reason": "unsupported_host_api: UXP SequenceSettings transaction is unavailable in adobepy 0.12.0",
+        "reason": "unsupported_host_api: UXP SequenceSettings transaction is unavailable in the active host/bridge",
     }
     from adobe.core.dom import DomObject
 

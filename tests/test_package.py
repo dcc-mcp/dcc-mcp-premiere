@@ -15,7 +15,7 @@ def test_version_metadata_is_synchronized():
 def test_adapter_uses_current_shared_adobepy_runtime():
     root = Path(__file__).parents[1]
     pyproject = (root / "pyproject.toml").read_text(encoding="utf-8")
-    assert '"adobepy==0.12.0"' in pyproject
+    assert '"adobepy==0.17.0"' in pyproject
     assert not (root / "src" / "dcc_mcp_premiere" / "bridge.py").exists()
 
 
@@ -103,11 +103,11 @@ def test_runtime_archive_is_pinned_to_the_published_sdk_release():
         ADOBEPY_WINDOWS_URL,
     )
 
-    assert ADOBEPY_RUNTIME_VERSION == "0.12.0"
+    assert ADOBEPY_RUNTIME_VERSION == "0.17.0"
     assert ADOBEPY_WINDOWS_URL == (
         "https://github.com/dcc-mcp/adobepy/releases/download/"
-        "adobepy-v0.12.0/adobepy-0.12.0-windows-x64.zip"
+        "adobepy-v0.17.0/adobepy-0.17.0-windows-x64.zip"
     )
     assert ADOBEPY_WINDOWS_SHA256 == (
-        "b7c4923b474f01447f6f05666a8bd48c0beb4e0b7409b2842e1b506d1f12b48a"
+        "0630b0d458a8273f5d9cc665d39dab2b375e9ddd3b9b843f20bbcb0f989cbedc"
     )
