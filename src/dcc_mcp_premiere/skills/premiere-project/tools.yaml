@@ -418,3 +418,134 @@ tools:
     affinity: any
     timeout_hint_secs: 120
     source_file: scripts/export_frame.py
+  - name: import_media_manifest
+    description: >-
+      Import or relink allowlisted media from an explicit manifest without
+      moving originals. Re-running with unchanged paths reuses existing items.
+    input_schema:
+      type: object
+      required: [manifest_path]
+      properties:
+        expected_project_guid: {type: string, minLength: 1, maxLength: 256, description: "Refuse (changing nothing) unless the active project has this guid (from inspect_project)."}
+        expected_project_path: {type: string, minLength: 1, maxLength: 4096, description: "Refuse (changing nothing) unless the active project is this .prproj."}
+        manifest_path: {type: string, minLength: 1, maxLength: 4096, description: "Allowlisted UTF-8 JSON manifest with media_version '1' and an explicit media array."}
+        target_bin: {oneOf: [{type: string, minLength: 1, maxLength: 1024}, {type: integer}]}
+      additionalProperties: false
+    annotations:
+      read_only_hint: false
+      destructive_hint: false
+      idempotent_hint: true
+      open_world_hint: false
+    read_only: false
+    destructive: false
+    idempotent: true
+    execution: sync
+    affinity: any
+    timeout_hint_secs: 120
+    source_file: scripts/import_media_manifest.py
+  - name: create_configured_sequence
+    description: >-
+      Create one sequence from declared width, height, frame rate, and audio
+      channel settings through the typed DOM settings API.
+    input_schema:
+      type: object
+      required: [name, width, height, frame_rate]
+      properties:
+        expected_project_guid: {type: string, minLength: 1, maxLength: 256, description: "Refuse (changing nothing) unless the active project has this guid (from inspect_project)."}
+        expected_project_path: {type: string, minLength: 1, maxLength: 4096, description: "Refuse (changing nothing) unless the active project is this .prproj."}
+        name: {type: string, minLength: 1, maxLength: 256}
+        width: {type: integer, minimum: 16, maximum: 16384}
+        height: {type: integer, minimum: 16, maximum: 16384}
+        frame_rate: {type: number, exclusiveMinimum: 0, maximum: 240}
+        audio_channels: {type: integer, minimum: 1, maximum: 8, default: 2}
+        preset_path: {type: string, minLength: 1, maxLength: 4096}
+      additionalProperties: false
+    annotations:
+      read_only_hint: false
+      destructive_hint: false
+      idempotent_hint: false
+      open_world_hint: false
+    read_only: false
+    destructive: false
+    idempotent: false
+    execution: sync
+    affinity: any
+    timeout_hint_secs: 60
+    source_file: scripts/create_configured_sequence.py
+  - name: build_timeline_from_sidecar
+    description: >-
+      Place clips and caption markers from a validated sidecar using manifest
+      source identity, SHA-256 checks, and exact frame-rate timecode conversion.
+    input_schema:
+      type: object
+      required: [manifest_path, sidecar_path, frame_rate]
+      properties:
+        expected_project_guid: {type: string, minLength: 1, maxLength: 256, description: "Refuse (changing nothing) unless the active project has this guid (from inspect_project)."}
+        expected_project_path: {type: string, minLength: 1, maxLength: 4096, description: "Refuse (changing nothing) unless the active project is this .prproj."}
+        manifest_path: {type: string, minLength: 1, maxLength: 4096, description: "Allowlisted media manifest matching import_media_manifest."}
+        sidecar_path: {type: string, minLength: 1, maxLength: 4096, description: "Allowlisted UTF-8 JSON sidecar with sidecar_version '1' and an entries array."}
+        sequence: {oneOf: [{type: string, minLength: 1, maxLength: 512}, {type: integer}]}
+        frame_rate: {type: number, exclusiveMinimum: 0, maximum: 240}
+      additionalProperties: false
+    annotations:
+      read_only_hint: false
+      destructive_hint: false
+      idempotent_hint: false
+      open_world_hint: false
+    read_only: false
+    destructive: false
+    idempotent: false
+    execution: sync
+    affinity: any
+    timeout_hint_secs: 120
+    source_file: scripts/build_timeline_from_sidecar.py
+  - name: verify_export
+    description: >-
+      Probe an allowlisted rendered file and verify its bytes, duration,
+      video stream, and audio stream against the declared expectation.
+    input_schema:
+      type: object
+      required: [output_path, expected_duration_seconds]
+      properties:
+        output_path: {type: string, minLength: 1, maxLength: 4096}
+        expected_duration_seconds: {type: number, exclusiveMinimum: 0}
+        tolerance_seconds: {type: number, minimum: 0, default: 0.1}
+        allow_missing_audio: {type: boolean, default: false}
+      additionalProperties: false
+    annotations:
+      read_only_hint: true
+      destructive_hint: false
+      idempotent_hint: true
+      open_world_hint: false
+    read_only: true
+    destructive: false
+    idempotent: true
+    execution: sync
+    affinity: any
+    timeout_hint_secs: 60
+    source_file: scripts/verify_export.py
+  - name: prepare_ae_handoff
+    description: >-
+      Emit a provenance-bound After Effects handoff bundle for title-card and
+      chapter graphics with project/asset hashes and return-to-Premiere linkage.
+    input_schema:
+      type: object
+      required: [handoff_path, output_path]
+      properties:
+        expected_project_guid: {type: string, minLength: 1, maxLength: 256, description: "Refuse (changing nothing) unless the active project has this guid (from inspect_project)."}
+        expected_project_path: {type: string, minLength: 1, maxLength: 4096, description: "Refuse (changing nothing) unless the active project is this .prproj."}
+        handoff_path: {type: string, minLength: 1, maxLength: 4096, description: "Allowlisted UTF-8 JSON handoff request with handoff_version '1'."}
+        output_path: {type: string, minLength: 1, maxLength: 4096, description: "New allowlisted .json handoff bundle path."}
+      additionalProperties: false
+    annotations:
+      read_only_hint: false
+      destructive_hint: false
+      idempotent_hint: false
+      open_world_hint: false
+    read_only: false
+    destructive: false
+    idempotent: false
+    execution: sync
+    affinity: any
+    timeout_hint_secs: 60
+    source_file: scripts/prepare_ae_handoff.py

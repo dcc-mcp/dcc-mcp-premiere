@@ -128,6 +128,70 @@ def main() -> None:
         )
         summary["ame_job"] = queued["job"]
         summary["typed_tools_exercised"] += 1
+    manifest_value = os.environ.get("DCC_MCP_PREMIERE_SMOKE_MANIFEST")
+    sidecar_value = os.environ.get("DCC_MCP_PREMIERE_SMOKE_SIDECAR")
+    if manifest_value and sidecar_value:
+        manifest = required_file("DCC_MCP_PREMIERE_SMOKE_MANIFEST", {".json"})
+        sidecar = required_file("DCC_MCP_PREMIERE_SMOKE_SIDECAR", {".json"})
+        payload(
+            call("import_media_manifest", {"manifest_path": str(manifest), "target_bin": bin_id})
+        )
+        workflow_sequence = payload(
+            call(
+                "create_configured_sequence",
+                {
+                    "name": f"DCCMCP_Workflow_{suffix}",
+                    "width": 1920,
+                    "height": 1080,
+                    "frame_rate": 24,
+                },
+            )
+        )
+        workflow_sequence_id = workflow_sequence["sequence"]["id"]
+        timeline = payload(
+            call(
+                "build_timeline_from_sidecar",
+                {
+                    "manifest_path": str(manifest),
+                    "sidecar_path": str(sidecar),
+                    "sequence": workflow_sequence_id,
+                    "frame_rate": 24,
+                },
+            )
+        )
+        summary["workflow_settings"] = workflow_sequence["settings"]
+        summary["workflow_clips"] = timeline["clip_count"]
+        summary["workflow_captions"] = timeline["caption_count"]
+        summary["typed_tools_exercised"] += 3
+        render_value = os.environ.get("DCC_MCP_PREMIERE_SMOKE_RENDER")
+        duration_value = os.environ.get("DCC_MCP_PREMIERE_SMOKE_RENDER_DURATION")
+        if render_value and duration_value:
+            render = required_file("DCC_MCP_PREMIERE_SMOKE_RENDER", {".mp4", ".mov"})
+            verified = payload(
+                call(
+                    "verify_export",
+                    {
+                        "output_path": str(render),
+                        "expected_duration_seconds": float(duration_value),
+                    },
+                )
+            )
+            summary["verified_render"] = verified["file"]
+            summary["typed_tools_exercised"] += 1
+        handoff_value = os.environ.get("DCC_MCP_PREMIERE_SMOKE_HANDOFF")
+        if handoff_value:
+            handoff = required_file("DCC_MCP_PREMIERE_SMOKE_HANDOFF", {".json"})
+            bundle = payload(
+                call(
+                    "prepare_ae_handoff",
+                    {
+                        "handoff_path": str(handoff),
+                        "output_path": str(root / f"dcc-mcp-ae-handoff-{suffix}.json"),
+                    },
+                )
+            )
+            summary["ae_handoff"] = bundle["file"]
+            summary["typed_tools_exercised"] += 1
     print(json.dumps(summary, sort_keys=True))
 
 

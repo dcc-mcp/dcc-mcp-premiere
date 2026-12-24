@@ -15,7 +15,7 @@ def test_skill_is_valid_and_exposes_complete_bounded_contract():
 
     text = (SKILL / "tools.yaml").read_text(encoding="utf-8")
     names = set(re.findall(r"^  - name: ([a-z0-9_]+)$", text, flags=re.MULTILINE))
-    assert len(names) == 18
+    assert len(names) == 23
     assert names == {
         "get_status",
         "inspect_project",
@@ -26,24 +26,29 @@ def test_skill_is_valid_and_exposes_complete_bounded_contract():
         "list_selected_clips",
         "create_bin",
         "import_media",
+        "import_media_manifest",
         "create_sequence",
+        "create_configured_sequence",
         "insert_project_item",
         "overwrite_project_item",
+        "build_timeline_from_sidecar",
         "create_marker",
         "save_project",
         "save_project_as",
         "list_encoder_presets",
         "queue_sequence_export",
         "export_frame",
+        "verify_export",
+        "prepare_ae_handoff",
     }
-    assert text.count("additionalProperties: false") == 18
-    assert text.count("affinity: any") == 18
+    assert text.count("additionalProperties: false") == 23
+    assert text.count("affinity: any") == 23
 
 
 def test_every_tool_declares_consistent_mcp_annotations():
     text = (SKILL / "tools.yaml").read_text(encoding="utf-8")
     blocks = re.split(r"(?=^  - name: )", text, flags=re.MULTILINE)[1:]
-    assert len(blocks) == 18
+    assert len(blocks) == 23
     for block in blocks:
         name = re.search(r"^  - name: ([a-z0-9_]+)$", block, flags=re.MULTILINE).group(1)
         flags = re.search(
@@ -71,7 +76,7 @@ def test_skill_scripts_are_typed_entry_points_without_raw_execution():
     manifest = (SKILL / "tools.yaml").read_text(encoding="utf-8")
     combined = ""
     sources = re.findall(r"^    source_file: (.+)$", manifest, flags=re.MULTILINE)
-    assert len(sources) == 18
+    assert len(sources) == 23
     for relative_path in sources:
         source = SKILL / relative_path
         assert source.is_file()
@@ -119,8 +124,8 @@ def test_expected_project_guards_declared_for_write_tools_only():
         else:
             write_tools.append(name)
             assert has_guid and has_path, f"write tool {name} must declare both expected guards"
-    assert len(write_tools) == 10
-    assert len(read_tools) == 8
+    assert len(write_tools) == 14
+    assert len(read_tools) == 9
 
 
 def test_write_tool_scripts_forward_expected_project_guards(monkeypatch):
