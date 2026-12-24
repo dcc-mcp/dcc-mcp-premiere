@@ -133,6 +133,10 @@ def main() -> None:
     if manifest_value and sidecar_value:
         manifest = required_file("DCC_MCP_PREMIERE_SMOKE_MANIFEST", {".json"})
         sidecar = required_file("DCC_MCP_PREMIERE_SMOKE_SIDECAR", {".json"})
+        sidecar_data = json.loads(sidecar.read_text(encoding="utf-8"))
+        rate = float(
+            os.environ.get("DCC_MCP_PREMIERE_SMOKE_FRAME_RATE", sidecar_data["frame_rate"])
+        )
         payload(
             call("import_media_manifest", {"manifest_path": str(manifest), "target_bin": bin_id})
         )
@@ -143,7 +147,7 @@ def main() -> None:
                     "name": f"DCCMCP_Workflow_{suffix}",
                     "width": 1920,
                     "height": 1080,
-                    "frame_rate": 24,
+                    "frame_rate": rate,
                 },
             )
         )
@@ -155,7 +159,7 @@ def main() -> None:
                     "manifest_path": str(manifest),
                     "sidecar_path": str(sidecar),
                     "sequence": workflow_sequence_id,
-                    "frame_rate": 24,
+                    "frame_rate": rate,
                 },
             )
         )

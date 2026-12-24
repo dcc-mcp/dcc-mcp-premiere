@@ -1,4 +1,4 @@
-"""Probe a rendered file and verify its duration, video, and audio streams.."""
+"""Probe a rendered file and verify its duration, video, and audio streams."""
 
 from dcc_mcp_core.skill import skill_entry
 

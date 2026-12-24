@@ -1,4 +1,4 @@
-"""Emit a provenance-bound After Effects handoff bundle with return-to-Premiere linkage.."""
+"""Emit a provenance-bound After Effects handoff bundle with return-to-Premiere linkage."""
 
 from dcc_mcp_core.skill import skill_entry
 

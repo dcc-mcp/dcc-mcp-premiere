@@ -99,8 +99,31 @@ def test_media_manifest_import_is_idempotent_and_verifies_source_hash(workflow_e
             ]
         ),
     )
+    before = len(env["app"].project.root_item.children)
     result = operations.import_media_manifest(manifest_path=str(relink), app_factory=env["factory"])
     assert result["relinked_count"] == 1
+    assert result["imported_count"] == 0
+    assert result["items"][0]["project_item_id"] == item_id
+    assert len(env["app"].project.root_item.children) == before
+
+    unimported = env["tmp"] / "unimported.mov"
+    unimported.write_bytes(b"other-media")
+    absent_relink = _json(
+        env["tmp"] / "absent-relink.json",
+        _manifest(
+            [
+                {
+                    "asset_id": "missing-asset",
+                    "source_path": str(unimported),
+                    "relink": True,
+                }
+            ]
+        ),
+    )
+    with pytest.raises(operations.PremiereOperationError, match="relink asset"):
+        operations.import_media_manifest(
+            manifest_path=str(absent_relink), app_factory=env["factory"]
+        )
 
     bad = _json(
         env["tmp"] / "bad-hash.json",
@@ -419,5 +442,193 @@ def test_prepare_ae_handoff_verifies_provenance_and_return_linkage(workflow_env)
         operations.prepare_ae_handoff(
             handoff_path=str(bad),
             output_path=str(env["tmp"] / "other.json"),
+            app_factory=env["factory"],
+        )
+
+
+def test_configured_sequence_dom_path_checks_guid_methods_and_applies_transaction(
+    workflow_env, monkeypatch
+):
+    """The real UXP SequenceSettings transaction is exercised when the bridge offers it."""
+    from adobe.core.dom import DomObject
+
+    env = workflow_env
+    calls = []
+
+    class FakeDomObject(DomObject):
+        def __init__(self, name, *, get_map=None, call_map=None):
+            self.name = name
+            self.get_map = get_map or {}
+            self.call_map = call_map or {}
+            self.released = False
+
+        def get(self, member):
+            calls.append(("get", self.name, member))
+            return self.get_map.get(member)
+
+        def call(self, method, *args):
+            calls.append(("call", self.name, method, args))
+            value = self.call_map.get(method)
+            return value(*args) if callable(value) else value
+
+    settings = FakeDomObject(
+        "settings",
+        get_map={
+            method: FakeDomObject(method, call_map={"apply": lambda *_a: True})
+            for method in (
+                "setVideoFrameWidth",
+                "setVideoFrameHeight",
+                "setVideoFrameRate",
+                "setAudioChannelCount",
+            )
+        },
+    )
+    action = FakeDomObject("action")
+    execute = FakeDomObject("execute", call_map={"apply": lambda *_a: True})
+    dom_sequence = FakeDomObject(
+        "sequence",
+        call_map={
+            "getSettings": lambda: settings,
+            "createSetSettingsAction": lambda _s: action,
+        },
+    )
+    project_class = FakeDomObject(
+        "Project",
+        call_map={"getActiveProject": lambda: FakeDomObject("project", get_map={"guid": "GUID-1"})},
+    )
+    sequence_class = FakeDomObject("Sequence", call_map={"fromId": lambda _id: dom_sequence})
+    module = FakeDomObject("module", get_map={"Project": project_class, "Sequence": sequence_class})
+
+    class FakeDom:
+        def root(self, name):
+            calls.append(("root", name))
+            return (
+                module
+                if name == "module"
+                else FakeDomObject("app", get_map={"executeCommand": execute})
+            )
+
+        def release(self, reference):
+            reference.released = True
+
+    required = []
+    env["app"].require_method = lambda ns, method: required.append((ns, method))
+    env["app"].dom = FakeDom()
+    # DomObject is imported lazily inside _set_sequence_settings.
+    import adobe.core.dom as adobe_dom
+
+    monkeypatch.setattr(adobe_dom, "DomObject", FakeDomObject)
+
+    created = operations.create_configured_sequence(
+        name="Master",
+        width=1920,
+        height=1080,
+        frame_rate=23.976,
+        audio_channels=6,
+        expected_project_guid="guid-1",
+        app_factory=env["factory"],
+    )
+    assert created["settings"]["applied"] is True
+    assert created["settings"]["source"] == "dom.sequence.createSetSettingsAction"
+    assert ("dom", "set") in required
+    assert ("get", "settings", "setVideoFrameWidth") in calls
+    assert ("call", "setVideoFrameRate", "apply", (23.976,)) in calls
+    assert ("call", "sequence", "createSetSettingsAction", (settings,)) in calls
+    assert ("call", "execute", "apply", (action,)) in calls
+    assert settings.released is True
+
+    # A project switch between acquisition and the DOM write must refuse the write.
+    calls.clear()
+    project_class.call_map["getActiveProject"] = lambda: FakeDomObject(
+        "project", get_map={"guid": "OTHER-GUID"}
+    )
+    mismatched = operations.create_configured_sequence(
+        name="Mismatch",
+        width=1920,
+        height=1080,
+        frame_rate=24,
+        app_factory=env["factory"],
+    )
+    assert mismatched["settings"] == {"applied": False, "reason": "project_changed_during_read"}
+    assert not any(item[0] == "call" and item[2] == "createSetSettingsAction" for item in calls)
+
+
+def test_drop_frame_timecode_is_rejected():
+    with pytest.raises(workflow.WorkflowValidationError, match="drop-frame"):
+        workflow.timecode_to_seconds("00:00:10;00", 29.97, "start_timecode")
+    assert workflow.timecode_to_seconds("00:00:02:12", 24, "start_timecode") == pytest.approx(2.5)
+
+
+def test_validate_handoff_checks_asset_ids_and_timecodes():
+    asset = {
+        "asset_id": "title",
+        "source_path": "title.png",
+        "sha256": "A" * 64,
+        "role": "title-card",
+    }
+    base = _handoff(
+        {"path": "active.prproj", "sha256": "B" * 64},
+        [asset],
+        [
+            {
+                "asset_id": "title",
+                "title": "Opening",
+                "start_timecode": "00:00:01:00",
+                "duration_seconds": 3.0,
+                "return_to_premiere": True,
+            }
+        ],
+        sequence={"name": "Main", "frame_rate": 24, "width": 1920, "height": 1080},
+    )
+    valid = workflow.validate_handoff(base)
+    assert valid["deliverables"][0]["start_seconds"] == pytest.approx(1.0)
+
+    dup = dict(base, assets=[asset, dict(asset)])
+    with pytest.raises(workflow.WorkflowValidationError, match="duplicate handoff asset_id"):
+        workflow.validate_handoff(dup)
+
+    unknown = dict(base, deliverables=[dict(base["deliverables"][0], asset_id="unknown")])
+    with pytest.raises(workflow.WorkflowValidationError, match="not declared in assets"):
+        workflow.validate_handoff(unknown)
+
+    bad_tc = dict(base, deliverables=[dict(base["deliverables"][0], start_timecode="00:00:00:24")])
+    with pytest.raises(workflow.WorkflowValidationError, match="frame number"):
+        workflow.validate_handoff(bad_tc)
+
+    drop_tc = dict(base, deliverables=[dict(base["deliverables"][0], start_timecode="00:00:10;00")])
+    with pytest.raises(workflow.WorkflowValidationError, match="drop-frame"):
+        workflow.validate_handoff(drop_tc)
+
+
+def test_prepare_ae_handoff_wraps_disk_read_errors(workflow_env):
+    env = workflow_env
+    handoff = _json(
+        env["tmp"] / "handoff.json",
+        _handoff(
+            {"path": str(env["project_file"]), "sha256": env["project_digest"]},
+            [
+                {
+                    "asset_id": "title-bg",
+                    "source_path": str(env["media"]),
+                    "sha256": env["digest"],
+                    "role": "title-card",
+                }
+            ],
+            [
+                {
+                    "asset_id": "title-bg",
+                    "title": "Opening Title",
+                    "start_timecode": "00:00:00:00",
+                    "duration_seconds": 4.0,
+                    "return_to_premiere": True,
+                }
+            ],
+        ),
+    )
+    env["project_file"].unlink()
+    with pytest.raises(operations.PremiereOperationError, match="cannot be read from disk"):
+        operations.prepare_ae_handoff(
+            handoff_path=str(handoff),
+            output_path=str(env["tmp"] / "out.json"),
             app_factory=env["factory"],
         )

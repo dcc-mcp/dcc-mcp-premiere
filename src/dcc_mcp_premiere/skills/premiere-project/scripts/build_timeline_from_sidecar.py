@@ -1,4 +1,4 @@
-"""Place clips and caption markers from a validated sidecar with source identity and timecode checks.."""
+"""Place clips and caption markers from a validated sidecar with source identity and timecode checks."""
 
 from dcc_mcp_core.skill import skill_entry
 

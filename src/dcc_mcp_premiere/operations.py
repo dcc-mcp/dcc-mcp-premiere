@@ -1525,38 +1525,69 @@ def _manifest_path(value: str, field: str) -> Path:
     )
 
 
-def _workflow_number(value: Any, field: str, minimum: float = 0.0) -> float:
-    return _number(value, field, minimum)
-
-
-def _workflow_integer(value: Any, field: str, minimum: int, maximum: int) -> int:
-    return _integer(value, field, minimum, maximum)
-
-
 def _workflow_frame_rate(value: Any) -> float:
-    rate = _workflow_number(value, "frame_rate", 0.001)
+    rate = _number(value, "frame_rate", 0.001)
     if rate > 240:
         raise PremiereOperationError("frame_rate must be at most 240")
     return rate
 
 
+def _sequence_settings_via_dom(
+    dom_sequence: Any, dom: Any, dom_object_type: Any, *, track: Any
+) -> Optional[dict[str, Any]]:
+    """Attempt the real Premiere 25.6+ UXP SequenceSettings transaction.
+
+    Premiere's UXP API exposes getter/setter methods on ``SequenceSettings``
+    and applies them through ``sequence.createSetSettingsAction(settings)``
+    followed by ``app.executeCommand(action)``. adobepy 0.12.0's dynapy bridge
+    does not publish the ``executeCommand`` transaction, so a host without it
+    returns ``None`` rather than issuing invalid property writes.
+    """
+    settings = track(dom_sequence.call("getSettings"))
+    if not isinstance(settings, dom_object_type):
+        return {"applied": False, "reason": "dom_sequence_settings_unavailable"}
+    for method in (
+        "setVideoFrameWidth",
+        "setVideoFrameHeight",
+        "setVideoFrameRate",
+        "setAudioChannelCount",
+    ):
+        if not isinstance(track(settings.get(method)), dom_object_type):
+            return None
+    action = track(dom_sequence.call("createSetSettingsAction", settings))
+    if not isinstance(action, dom_object_type):
+        return None
+    app_root = track(dom.root("app"))
+    execute = track(app_root.get("executeCommand"))
+    if not isinstance(execute, dom_object_type):
+        return None
+    return {"settings": settings, "action": action, "execute": execute}
+
+
 def _set_sequence_settings(
-    app: Any, sequence: Any, *, width: int, height: int, frame_rate: float, channels: int
+    app: Any,
+    project: Any,
+    sequence: Any,
+    *,
+    width: int,
+    height: int,
+    frame_rate: float,
+    channels: int,
 ) -> dict[str, Any]:
-    """Apply declared sequence settings through the typed DOM settings API.
+    """Apply declared sequence settings through the typed DOM UXP settings API.
 
     adobepy 0.12.0's facade exposes ``createSequence(name, presetPath)`` only,
     so explicit dimensions, frame rate, and audio channels use the bridge's
     typed DOM namespace (no raw JavaScript or arbitrary UXP calls). Unsupported
-    hosts return ``applied=False`` rather than silently accepting a mismatched
-    sequence.
+    hosts return ``applied=False`` with an explicit reason rather than issuing
+    invalid property calls or silently accepting a mismatched sequence.
     """
     from adobe.core.dom import DomObject
 
     require_method = getattr(app, "require_method", None)
     if require_method is not None:
         try:
-            for method in ("root", "get", "call", "release"):
+            for method in ("root", "get", "set", "call", "release"):
                 require_method("dom", method)
         except AdobePythonError as error:
             return {"applied": False, "reason": "dom_capability_unavailable: " + str(error)}
@@ -1572,27 +1603,42 @@ def _set_sequence_settings(
 
     try:
         module = track(dom.root("module"))
+        project_class = track(module.get("Project"))
         sequence_class = track(module.get("Sequence"))
-        if not isinstance(sequence_class, DomObject):
+        if not isinstance(project_class, DomObject) or not isinstance(sequence_class, DomObject):
             return {"applied": False, "reason": "dom_sequence_api_unavailable"}
+        dom_project = track(project_class.call("getActiveProject"))
+        if not isinstance(dom_project, DomObject):
+            return {"applied": False, "reason": "dom_project_unavailable"}
+        expected_guid = _guid_text(project.guid, DomObject, track)
+        dom_guid = _guid_text(dom_project.get("guid"), DomObject, track)
+        if expected_guid is None or dom_guid is None or expected_guid != dom_guid:
+            return {"applied": False, "reason": "project_changed_during_read"}
         dom_sequence = track(sequence_class.call("fromId", str(sequence.id)))
         if not isinstance(dom_sequence, DomObject):
             return {"applied": False, "reason": "dom_sequence_unavailable"}
-        settings = track(dom_sequence.call("getSettings"))
-        if not isinstance(settings, DomObject):
-            return {"applied": False, "reason": "dom_sequence_settings_unavailable"}
-        settings.set("width", width)
-        settings.set("height", height)
-        settings.set("timebase", str(frame_rate))
-        settings.set("audioChannelCount", channels)
-        dom_sequence.call("setSettings", settings)
+        transaction = _sequence_settings_via_dom(dom_sequence, dom, DomObject, track=track)
+        if transaction is None:
+            return {
+                "applied": False,
+                "reason": "unsupported_host_api: UXP SequenceSettings transaction is unavailable in adobepy 0.12.0",
+            }
+        settings = transaction["settings"]
+        for method, value in (
+            ("setVideoFrameWidth", width),
+            ("setVideoFrameHeight", height),
+            ("setVideoFrameRate", frame_rate),
+            ("setAudioChannelCount", channels),
+        ):
+            track(settings.get(method)).call("apply", value)
+        transaction["execute"].call("apply", transaction["action"])
         return {
             "applied": True,
             "width": width,
             "height": height,
             "frame_rate": frame_rate,
             "audio_channels": channels,
-            "source": "dom.sequence.setSettings",
+            "source": "dom.sequence.createSetSettingsAction",
         }
     except (AdobePythonError, AttributeError, TypeError, TimeoutError) as error:
         return {"applied": False, "reason": "unsupported_host_api: " + str(error)}
@@ -1631,7 +1677,12 @@ def import_media_manifest(
             field=f"media[{entry['asset_id']}].source_path",
             must_exist=True,
         )
-        digest = workflow.sha256_file(path)
+        try:
+            digest = _sha256(path)
+        except OSError as error:
+            raise PremiereOperationError(
+                f"media asset {entry['asset_id']} cannot be read from disk: {error}"
+            ) from error
         if entry["expected_sha256"] is not None and digest != entry["expected_sha256"]:
             raise PremiereOperationError(
                 f"media asset {entry['asset_id']} SHA-256 does not match the manifest"
@@ -1653,7 +1704,7 @@ def import_media_manifest(
         raise PremiereOperationError("Premiere project has no root bin")
 
     existing: dict[str, Any] = {}
-    walked, _truncated = _walk_items(root, MAX_SCAN_ITEMS)
+    walked, truncated = _walk_items(root, MAX_SCAN_ITEMS)
     for item, _depth in walked:
         key = _comparable_path(str(item.media_path or item.path or ""))
         if key:
@@ -1662,10 +1713,29 @@ def import_media_manifest(
     results = []
     relinked = 0
     imported_count = 0
+    reused_count = 0
     for entry, path, digest in resolved:
         key = _comparable_path(str(path))
         match = existing.get(key)
-        if match is not None and not entry["relink"]:
+        if entry["relink"]:
+            if match is None:
+                raise PremiereOperationError(
+                    f"relink asset {entry['asset_id']} is not present in the active project; "
+                    "import it first or clear relink"
+                )
+            results.append(
+                {
+                    "asset_id": entry["asset_id"],
+                    "source_path": str(path),
+                    "sha256": digest,
+                    "project_item_id": _json_value(match.id),
+                    "name": match.name,
+                    "action": "relinked",
+                }
+            )
+            relinked += 1
+            continue
+        if match is not None:
             results.append(
                 {
                     "asset_id": entry["asset_id"],
@@ -1676,6 +1746,7 @@ def import_media_manifest(
                     "action": "reused",
                 }
             )
+            reused_count += 1
             continue
         imported = project.import_files(
             [str(path)],
@@ -1687,11 +1758,7 @@ def import_media_manifest(
             raise PremiereOperationError(f"Premiere did not import media asset {entry['asset_id']}")
         item = imported[0]
         existing[key] = item
-        action = "relinked" if entry["relink"] else "imported"
-        if entry["relink"]:
-            relinked += 1
-        else:
-            imported_count += 1
+        imported_count += 1
         results.append(
             {
                 "asset_id": entry["asset_id"],
@@ -1699,14 +1766,15 @@ def import_media_manifest(
                 "sha256": digest,
                 "project_item_id": _json_value(item.id),
                 "name": item.name,
-                "action": action,
+                "action": "imported",
             }
         )
     return {
         "items": results,
         "imported_count": imported_count,
         "relinked_count": relinked,
-        "reused_count": len(results) - imported_count - relinked,
+        "reused_count": reused_count,
+        "scan_truncated": truncated,
         "input_bytes": total_bytes,
         "originals_moved": False,
     }
@@ -1729,12 +1797,12 @@ def create_configured_sequence(
         expected_project_guid, expected_project_path
     )
     clean_name = _text(name, "name", 256)
-    clean_width = _workflow_integer(width, "width", 16, 16384)
-    clean_height = _workflow_integer(height, "height", 16, 16384)
+    clean_width = _integer(width, "width", 16, 16384)
+    clean_height = _integer(height, "height", 16, 16384)
     if clean_width * clean_height > 100_000_000:
         raise PremiereOperationError("frame dimensions exceed 100 million pixels")
     clean_rate = _workflow_frame_rate(frame_rate)
-    clean_channels = _workflow_integer(audio_channels, "audio_channels", 1, 8)
+    clean_channels = _integer(audio_channels, "audio_channels", 1, 8)
     preset = None
     if preset_path is not None:
         preset = _allowed_path(
@@ -1753,6 +1821,7 @@ def create_configured_sequence(
     )
     settings = _set_sequence_settings(
         app,
+        project,
         created,
         width=clean_width,
         height=clean_height,
@@ -1786,7 +1855,11 @@ def _index_manifest_items(
     root = project.root_item
     if root is None:
         raise PremiereOperationError("Premiere project has no root bin")
-    walked, _truncated = _walk_items(root, MAX_SCAN_ITEMS)
+    walked, truncated = _walk_items(root, MAX_SCAN_ITEMS)
+    if truncated:
+        raise PremiereOperationError(
+            "project item scan exceeded its bound; narrow the project before building a timeline"
+        )
     by_path: dict[str, Any] = {}
     for item, _depth in walked:
         key = _comparable_path(str(item.media_path or item.path or ""))
@@ -1801,7 +1874,12 @@ def _index_manifest_items(
             field=f"media[{entry['asset_id']}].source_path",
             must_exist=True,
         )
-        digest = workflow.sha256_file(path)
+        try:
+            digest = _sha256(path)
+        except OSError as error:
+            raise PremiereOperationError(
+                f"media asset {entry['asset_id']} cannot be read from disk: {error}"
+            ) from error
         if entry["expected_sha256"] is not None and digest != entry["expected_sha256"]:
             raise PremiereOperationError(
                 f"media asset {entry['asset_id']} SHA-256 does not match the manifest"
@@ -1918,8 +1996,8 @@ def verify_export(
     probe_command: Optional[list[str]] = None,
 ) -> dict[str, Any]:
     """Probe a rendered file and verify existence, duration, and video stream."""
-    expected = _workflow_number(expected_duration_seconds, "expected_duration_seconds", 0.000001)
-    tolerance = _workflow_number(tolerance_seconds, "tolerance_seconds", 0.0)
+    expected = _number(expected_duration_seconds, "expected_duration_seconds", 0.000001)
+    tolerance = _number(tolerance_seconds, "tolerance_seconds", 0.0)
     if not isinstance(allow_missing_audio, bool):
         raise PremiereOperationError("allow_missing_audio must be a boolean")
     target = _allowed_path(
@@ -1987,7 +2065,13 @@ def prepare_ae_handoff(
     project_path = _comparable_path(str(project.path or ""))
     if not project_path or project_path != _comparable_path(contract["project"]["path"]):
         raise PremiereOperationError("handoff project does not match the active Premiere project")
-    if contract["project"]["sha256"] != workflow.sha256_file(Path(project.path)):
+    try:
+        project_digest = _sha256(Path(project.path))
+    except OSError as error:
+        raise PremiereOperationError(
+            f"handoff project cannot be read from disk: {error}"
+        ) from error
+    if contract["project"]["sha256"] != project_digest:
         raise PremiereOperationError(
             "handoff project SHA-256 does not match the active project on disk"
         )
@@ -2005,7 +2089,12 @@ def prepare_ae_handoff(
             field="handoff asset source_path",
             must_exist=True,
         )
-        digest = workflow.sha256_file(path)
+        try:
+            digest = _sha256(path)
+        except OSError as error:
+            raise PremiereOperationError(
+                f"handoff asset {asset['asset_id']} cannot be read from disk: {error}"
+            ) from error
         if digest != asset["sha256"]:
             raise PremiereOperationError(
                 f"handoff asset {asset['asset_id']} SHA-256 does not match the file on disk"

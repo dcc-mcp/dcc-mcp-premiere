@@ -1,4 +1,4 @@
-"""Create a Premiere sequence from declared dimensions, frame rate, and audio settings.."""
+"""Create a Premiere sequence from declared dimensions, frame rate, and audio settings."""
 
 from dcc_mcp_core.skill import skill_entry
 

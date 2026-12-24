@@ -1,4 +1,4 @@
-"""Import allowlisted media from an explicit manifest without moving originals.."""
+"""Import allowlisted media from an explicit manifest without moving originals."""
 
 from dcc_mcp_core.skill import skill_entry
 

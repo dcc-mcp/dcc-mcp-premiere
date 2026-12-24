@@ -6,7 +6,6 @@ optional media probing; they never invoke Premiere or execute host code.
 
 from __future__ import annotations
 
-import hashlib
 import json
 import math
 import re
@@ -22,9 +21,7 @@ MAX_TEXT_LENGTH = 512
 MAX_ID_LENGTH = 256
 MAX_SHA256 = 64
 _SHA256_RE = re.compile(r"^[0-9a-fA-F]{64}$")
-_TIMECODE_RE = re.compile(
-    r"^(?:(?P<h>\d{1,3}):)?(?P<m>\d{1,2}):(?P<s>\d{1,2})(?::|;)(?P<f>\d{1,3})$"
-)
+_TIMECODE_RE = re.compile(r"^(?:(?P<h>\d{1,3}):)?(?P<m>\d{1,2}):(?P<s>\d{1,2}):(?P<f>\d{1,3})$")
 HANDOFF_CONTRACT_VERSION = "premiere-ae-handoff/v1"
 
 
@@ -106,15 +103,6 @@ def load_sidecar(path: Path, field: str) -> dict[str, Any]:
     except json.JSONDecodeError as error:
         raise WorkflowValidationError(f"{field} is not valid JSON: {error}") from error
     return _require_dict(data, field)
-
-
-def sha256_file(path: Path) -> str:
-    """Return the uppercase SHA-256 digest of a local file."""
-    digest = hashlib.sha256()
-    with path.open("rb") as stream:
-        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest().upper()
 
 
 def validate_media_manifest(data: dict[str, Any]) -> list[dict[str, Any]]:
@@ -225,8 +213,12 @@ def validate_timeline_sidecar(data: dict[str, Any], frame_rate: float) -> list[d
 
 
 def timecode_to_seconds(value: Any, frame_rate: float, field: str) -> float:
-    """Convert an exact HH:MM:SS:FF (or MM:SS:FF) timecode to seconds."""
+    """Convert an exact non-drop-frame HH:MM:SS:FF (or MM:SS:FF) timecode to seconds."""
     text = _require_text(value, field, 32)
+    if ";" in text:
+        raise WorkflowValidationError(
+            f"{field} uses drop-frame timecode (;), which is not supported; use non-drop-frame ':' timecode"
+        )
     match = _TIMECODE_RE.fullmatch(text)
     if match is None:
         raise WorkflowValidationError(
@@ -258,6 +250,7 @@ def validate_handoff(data: dict[str, Any]) -> dict[str, Any]:
         "sha256": asset_sha.upper(),
     }
     items = []
+    asset_ids = set()
     for index, raw_item in enumerate(
         _require_list(data.get("assets"), "assets", MAX_MANIFEST_ENTRIES)
     ):
@@ -266,11 +259,13 @@ def validate_handoff(data: dict[str, Any]) -> dict[str, Any]:
         sha = _require_text(item.get("sha256"), f"{prefix}.sha256", MAX_SHA256)
         if not _SHA256_RE.fullmatch(sha):
             raise WorkflowValidationError(f"{prefix}.sha256 must be a 64-character hex digest")
+        asset_id = _require_text(item.get("asset_id"), f"{prefix}.asset_id", MAX_ID_LENGTH)
+        if asset_id in asset_ids:
+            raise WorkflowValidationError(f"duplicate handoff asset_id: {asset_id}")
+        asset_ids.add(asset_id)
         items.append(
             {
-                "asset_id": _require_text(
-                    item.get("asset_id"), f"{prefix}.asset_id", MAX_ID_LENGTH
-                ),
+                "asset_id": asset_id,
                 "source_path": _require_text(
                     item.get("source_path"), f"{prefix}.source_path", 4096
                 ),
@@ -279,20 +274,31 @@ def validate_handoff(data: dict[str, Any]) -> dict[str, Any]:
             }
         )
     sequence = _require_dict(data.get("sequence"), "sequence")
+    sequence_data = {
+        "name": _require_text(sequence.get("name"), "sequence.name", MAX_TEXT_LENGTH),
+        "frame_rate": _require_number(sequence.get("frame_rate"), "sequence.frame_rate", 0.001),
+        "width": _require_int(sequence.get("width"), "sequence.width", 1, 16384),
+        "height": _require_int(sequence.get("height"), "sequence.height", 1, 16384),
+    }
     delivery = []
     for index, raw_item in enumerate(
         _require_list(data.get("deliverables"), "deliverables", MAX_MANIFEST_ENTRIES)
     ):
         prefix = f"deliverables[{index}]"
         item = _require_dict(raw_item, prefix)
+        asset_id = _require_text(item.get("asset_id"), f"{prefix}.asset_id", MAX_ID_LENGTH)
+        if asset_id not in asset_ids:
+            raise WorkflowValidationError(
+                f"{prefix}.asset_id {asset_id!r} is not declared in assets"
+            )
+        start_timecode = _require_text(item.get("start_timecode"), f"{prefix}.start_timecode", 32)
         delivery.append(
             {
-                "asset_id": _require_text(
-                    item.get("asset_id"), f"{prefix}.asset_id", MAX_ID_LENGTH
-                ),
+                "asset_id": asset_id,
                 "title": _require_text(item.get("title"), f"{prefix}.title", MAX_TEXT_LENGTH),
-                "start_timecode": _require_text(
-                    item.get("start_timecode"), f"{prefix}.start_timecode", 32
+                "start_timecode": start_timecode,
+                "start_seconds": timecode_to_seconds(
+                    start_timecode, sequence_data["frame_rate"], f"{prefix}.start_timecode"
                 ),
                 "duration_seconds": _require_number(
                     item.get("duration_seconds"), f"{prefix}.duration_seconds", 0.000001
@@ -305,12 +311,7 @@ def validate_handoff(data: dict[str, Any]) -> dict[str, Any]:
     return {
         "handoff_contract": HANDOFF_CONTRACT_VERSION,
         "project": project_data,
-        "sequence": {
-            "name": _require_text(sequence.get("name"), "sequence.name", MAX_TEXT_LENGTH),
-            "frame_rate": _require_number(sequence.get("frame_rate"), "sequence.frame_rate", 0.001),
-            "width": _require_int(sequence.get("width"), "sequence.width", 1, 16384),
-            "height": _require_int(sequence.get("height"), "sequence.height", 1, 16384),
-        },
+        "sequence": sequence_data,
         "assets": items,
         "deliverables": delivery,
     }
