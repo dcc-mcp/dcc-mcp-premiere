@@ -2,6 +2,22 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.10.0](https://github.com/dcc-mcp/dcc-mcp-premiere/compare/v0.9.0...v0.10.0) (2026-12-24)
+
+
+### Features
+
+* add Premiere timeline and After Effects handoff workflow ([e26a8a3](https://github.com/dcc-mcp/dcc-mcp-premiere/commit/e26a8a30732d75a297276292d43e3148fbd4c986))
+* add Premiere timeline and After Effects handoff workflow ([9536e31](https://github.com/dcc-mcp/dcc-mcp-premiere/commit/9536e313c9081647f44843f4b3b1428c5c9a288f)), closes [#14](https://github.com/dcc-mcp/dcc-mcp-premiere/issues/14)
+
+
+### Bug Fixes
+
+* address timeline workflow review findings ([b927aa2](https://github.com/dcc-mcp/dcc-mcp-premiere/commit/b927aa2e11c73cd41a1f5cb4b1954ecc1c5526e2))
+* align DOM calls and clip overlap checks with adobepy contract ([6be8ed7](https://github.com/dcc-mcp/dcc-mcp-premiere/commit/6be8ed70a68077f216173868ba3762a7dcf9fccb))
+* allow adjacent sidecar clips and release DOM references ([53d3fb7](https://github.com/dcc-mcp/dcc-mcp-premiere/commit/53d3fb7a784cb0b6d52e95079bf3ee38eb5e80a5))
+* harden timeline workflow DOM, relink, sidecar and timecode handling ([a781d67](https://github.com/dcc-mcp/dcc-mcp-premiere/commit/a781d676c5f11a8f5371aa600a43a33bed56a87c))
+
 ## [0.9.0](https://github.com/dcc-mcp/dcc-mcp-premiere/compare/v0.8.3...v0.9.0) (2026-12-23)
 
 
