@@ -850,3 +850,80 @@ def test_sidecar_clip_duration_is_required_and_single_track_conflicts_rejected(w
             app_factory=env["factory"],
         )
     assert env["app"].project.active_sequence.edits == []
+
+
+def test_adjacent_clips_are_allowed_and_duplicate_starts_rejected(workflow_env):
+    env = workflow_env
+    manifest = _json(
+        env["tmp"] / "manifest.json",
+        _manifest(
+            [
+                {
+                    "asset_id": "shot-1",
+                    "source_path": str(env["media"]),
+                    "expected_sha256": env["digest"],
+                }
+            ]
+        ),
+    )
+    operations.import_media_manifest(manifest_path=str(manifest), app_factory=env["factory"])
+    adjacent = _json(
+        env["tmp"] / "adjacent.json",
+        _sidecar(
+            [
+                {
+                    "entry_id": "first",
+                    "kind": "clip",
+                    "asset_id": "shot-1",
+                    "start_timecode": "00:00:00:00",
+                    "duration_seconds": 2.0,
+                },
+                {
+                    "entry_id": "second",
+                    "kind": "clip",
+                    "asset_id": "shot-1",
+                    "start_timecode": "00:00:02:00",
+                    "duration_seconds": 2.0,
+                },
+            ]
+        ),
+    )
+    result = operations.build_timeline_from_sidecar(
+        manifest_path=str(manifest),
+        sidecar_path=str(adjacent),
+        frame_rate=24,
+        app_factory=env["factory"],
+    )
+    assert result["clip_count"] == 2
+    assert [item["entry_id"] for item in result["placed"]] == ["first", "second"]
+
+    duplicate_start = _json(
+        env["tmp"] / "duplicate-start.json",
+        _sidecar(
+            [
+                {
+                    "entry_id": "first",
+                    "kind": "clip",
+                    "asset_id": "shot-1",
+                    "start_timecode": "00:00:00:00",
+                    "duration_seconds": 2.0,
+                },
+                {
+                    "entry_id": "second",
+                    "kind": "clip",
+                    "asset_id": "shot-1",
+                    "start_timecode": "00:00:00:00",
+                    "duration_seconds": 2.0,
+                },
+            ]
+        ),
+    )
+    before = len(env["app"].project.active_sequence.edits)
+    with pytest.raises(operations.PremiereOperationError, match="overlapping sidecar clips"):
+        operations.build_timeline_from_sidecar(
+            manifest_path=str(manifest),
+            sidecar_path=str(duplicate_start),
+            frame_rate=24,
+            app_factory=env["factory"],
+        )
+    assert len(env["app"].project.active_sequence.edits) == before

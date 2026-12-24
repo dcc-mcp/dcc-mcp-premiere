@@ -1606,8 +1606,9 @@ def _set_sequence_settings(
         if not is_dom(dom_sequence):
             return {"applied": False, "reason": "dom_sequence_unavailable"}
         app_root = track(dom.root("app"))
+        execute = track(app_root.get("executeCommand"))
         settings = track(dom_sequence.call("getSettings"))
-        if not is_dom(settings) or not is_dom(app_root.get("executeCommand")):
+        if not is_dom(settings) or not is_dom(execute):
             return {"applied": False, "reason": "dom_sequence_settings_unavailable"}
         for getter_name in (
             "getVideoFrameWidth",
@@ -1615,7 +1616,7 @@ def _set_sequence_settings(
             "getVideoFrameRate",
             "getAudioChannelCount",
         ):
-            if not is_dom(settings.get(getter_name)):
+            if not is_dom(track(settings.get(getter_name))):
                 return unsupported
         # Mutate settings first, then create the action from the updated object.
         for setter_name, value in (
@@ -1635,8 +1636,6 @@ def _set_sequence_settings(
         if not is_dom(refreshed):
             return {"applied": False, "reason": "sequence_settings_readback_unavailable"}
         readback = _read_sequence_settings(refreshed)
-        if readback is None:
-            return {"applied": False, "reason": "sequence_settings_readback_unavailable"}
         expected = {
             "width": width,
             "height": height,
@@ -1964,7 +1963,7 @@ def build_timeline_from_sidecar(
             ("video_track", clip["video_track"], video_occupied),
             ("audio_track", clip["audio_track"], audio_occupied),
         ):
-            if clip["start_seconds"] <= occupied.get(index, -1.0):
+            if clip["start_seconds"] < occupied.get(index, 0.0) - 1e-6:
                 raise PremiereOperationError(
                     f"overlapping sidecar clips on {track_kind} {index}: {clip['entry_id']}"
                 )
