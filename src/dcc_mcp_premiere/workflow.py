@@ -228,11 +228,13 @@ def timecode_to_seconds(value: Any, frame_rate: float, field: str) -> float:
     minutes = int(match.group("m"))
     seconds = int(match.group("s"))
     frames = int(match.group("f"))
+    nominal_rate = round(frame_rate)
     if minutes > 59 or seconds > 59:
         raise WorkflowValidationError(f"{field} has out-of-range minutes or seconds")
-    if frames >= frame_rate:
-        raise WorkflowValidationError(f"{field} frame number must be below {frame_rate}")
-    return hours * 3600 + minutes * 60 + seconds + frames / frame_rate
+    if frames >= nominal_rate:
+        raise WorkflowValidationError(f"{field} frame number must be below {nominal_rate}")
+    total_frames = ((hours * 3600 + minutes * 60 + seconds) * nominal_rate) + frames
+    return total_frames / frame_rate
 
 
 def validate_handoff(data: dict[str, Any]) -> dict[str, Any]:

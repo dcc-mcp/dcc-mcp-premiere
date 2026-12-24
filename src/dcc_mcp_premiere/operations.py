@@ -1532,36 +1532,22 @@ def _workflow_frame_rate(value: Any) -> float:
     return rate
 
 
-def _sequence_settings_via_dom(
-    dom_sequence: Any, dom: Any, dom_object_type: Any, *, track: Any
+def _read_sequence_settings(
+    settings: Any, dom_object_type: Any, *, track: Any
 ) -> Optional[dict[str, Any]]:
-    """Attempt the real Premiere 25.6+ UXP SequenceSettings transaction.
-
-    Premiere's UXP API exposes getter/setter methods on ``SequenceSettings``
-    and applies them through ``sequence.createSetSettingsAction(settings)``
-    followed by ``app.executeCommand(action)``. adobepy 0.12.0's dynapy bridge
-    does not publish the ``executeCommand`` transaction, so a host without it
-    returns ``None`` rather than issuing invalid property writes.
-    """
-    settings = track(dom_sequence.call("getSettings"))
-    if not isinstance(settings, dom_object_type):
-        return {"applied": False, "reason": "dom_sequence_settings_unavailable"}
-    for method in (
-        "setVideoFrameWidth",
-        "setVideoFrameHeight",
-        "setVideoFrameRate",
-        "setAudioChannelCount",
+    """Read back declared settings through the UXP SequenceSettings getters."""
+    values: dict[str, Any] = {}
+    for method, field in (
+        ("getVideoFrameWidth", "width"),
+        ("getVideoFrameHeight", "height"),
+        ("getVideoFrameRate", "frame_rate"),
+        ("getAudioChannelCount", "audio_channels"),
     ):
-        if not isinstance(track(settings.get(method)), dom_object_type):
+        getter = track(settings.get(method))
+        if not isinstance(getter, dom_object_type):
             return None
-    action = track(dom_sequence.call("createSetSettingsAction", settings))
-    if not isinstance(action, dom_object_type):
-        return None
-    app_root = track(dom.root("app"))
-    execute = track(app_root.get("executeCommand"))
-    if not isinstance(execute, dom_object_type):
-        return None
-    return {"settings": settings, "action": action, "execute": execute}
+        values[field] = getter.call()
+    return values
 
 
 def _set_sequence_settings(
@@ -1576,12 +1562,16 @@ def _set_sequence_settings(
 ) -> dict[str, Any]:
     """Apply declared sequence settings through the typed DOM UXP settings API.
 
-    adobepy 0.12.0's facade exposes ``createSequence(name, presetPath)`` only,
-    so explicit dimensions, frame rate, and audio channels use the bridge's
-    typed DOM namespace (no raw JavaScript or arbitrary UXP calls). Unsupported
-    hosts return ``applied=False`` with an explicit reason rather than issuing
-    invalid property calls or silently accepting a mismatched sequence.
+    Premiere 25.6+ UXP exposes ``SequenceSettings`` getter/setter methods and
+    applies them via ``sequence.createSetSettingsAction(settings)`` followed by
+    ``app.executeCommand(action)``. adobepy 0.12.0 does not publish that
+    transaction, so unsupported hosts return ``applied=False`` with an explicit
+    reason rather than issuing invalid calls or claiming an unverified write.
     """
+    unsupported = {
+        "applied": False,
+        "reason": "unsupported_host_api: UXP SequenceSettings transaction is unavailable in adobepy 0.12.0",
+    }
     from adobe.core.dom import DomObject
 
     require_method = getattr(app, "require_method", None)
@@ -1601,43 +1591,87 @@ def _set_sequence_settings(
             tracked.append(value)
         return value
 
+    def is_dom(value: Any) -> bool:
+        return isinstance(value, DomObject)
+
     try:
         module = track(dom.root("module"))
         project_class = track(module.get("Project"))
         sequence_class = track(module.get("Sequence"))
-        if not isinstance(project_class, DomObject) or not isinstance(sequence_class, DomObject):
+        if not is_dom(project_class) or not is_dom(sequence_class):
             return {"applied": False, "reason": "dom_sequence_api_unavailable"}
         dom_project = track(project_class.call("getActiveProject"))
-        if not isinstance(dom_project, DomObject):
+        if not is_dom(dom_project):
             return {"applied": False, "reason": "dom_project_unavailable"}
         expected_guid = _guid_text(project.guid, DomObject, track)
         dom_guid = _guid_text(dom_project.get("guid"), DomObject, track)
         if expected_guid is None or dom_guid is None or expected_guid != dom_guid:
             return {"applied": False, "reason": "project_changed_during_read"}
         dom_sequence = track(sequence_class.call("fromId", str(sequence.id)))
-        if not isinstance(dom_sequence, DomObject):
+        if not is_dom(dom_sequence):
             return {"applied": False, "reason": "dom_sequence_unavailable"}
-        transaction = _sequence_settings_via_dom(dom_sequence, dom, DomObject, track=track)
-        if transaction is None:
-            return {
-                "applied": False,
-                "reason": "unsupported_host_api: UXP SequenceSettings transaction is unavailable in adobepy 0.12.0",
-            }
-        settings = transaction["settings"]
-        for method, value in (
+        app_root = track(dom.root("app"))
+        execute = track(app_root.get("executeCommand"))
+        settings = track(dom_sequence.call("getSettings"))
+        if not is_dom(settings) or not is_dom(execute):
+            return {"applied": False, "reason": "dom_sequence_settings_unavailable"}
+        setters = {}
+        getters = {}
+        for setter_name, getter_name in (
+            ("setVideoFrameWidth", "getVideoFrameWidth"),
+            ("setVideoFrameHeight", "getVideoFrameHeight"),
+            ("setVideoFrameRate", "getVideoFrameRate"),
+            ("setAudioChannelCount", "getAudioChannelCount"),
+        ):
+            setter = track(settings.get(setter_name))
+            getter = track(settings.get(getter_name))
+            if not is_dom(setter) or not is_dom(getter):
+                return unsupported
+            setters[setter_name] = setter
+            getters[getter_name] = getter
+        # Mutate settings first, then create the action from the updated object.
+        for setter_name, value in (
             ("setVideoFrameWidth", width),
             ("setVideoFrameHeight", height),
             ("setVideoFrameRate", frame_rate),
             ("setAudioChannelCount", channels),
         ):
-            track(settings.get(method)).call("apply", value)
-        transaction["execute"].call("apply", transaction["action"])
+            setters[setter_name].call(value, mutating=True)
+        action = track(dom_sequence.call("createSetSettingsAction", settings))
+        if not is_dom(action):
+            return unsupported
+        result = execute.call(action, mutating=True)
+        if result is False:
+            return {"applied": False, "reason": "sequence_settings_command_rejected"}
+        refreshed = track(dom_sequence.call("getSettings"))
+        if not is_dom(refreshed):
+            return {"applied": False, "reason": "sequence_settings_readback_unavailable"}
+        readback = _read_sequence_settings(refreshed, DomObject, track=track)
+        if readback is None:
+            return {"applied": False, "reason": "sequence_settings_readback_unavailable"}
+        expected = {
+            "width": width,
+            "height": height,
+            "frame_rate": frame_rate,
+            "audio_channels": channels,
+        }
+        for key, want in expected.items():
+            got = readback.get(key)
+            if isinstance(got, (int, float)) and not isinstance(got, bool):
+                if not math.isclose(float(got), float(want), rel_tol=1e-6, abs_tol=1e-6):
+                    return {
+                        "applied": False,
+                        "reason": f"sequence_settings_readback_mismatch: {key}",
+                    }
+            elif got != want:
+                return {"applied": False, "reason": f"sequence_settings_readback_mismatch: {key}"}
         return {
             "applied": True,
             "width": width,
             "height": height,
             "frame_rate": frame_rate,
             "audio_channels": channels,
+            "readback": readback,
             "source": "dom.sequence.createSetSettingsAction",
         }
     except (AdobePythonError, AttributeError, TypeError, TimeoutError) as error:
@@ -1669,7 +1703,12 @@ def import_media_manifest(
         )
     except workflow.WorkflowValidationError as error:
         raise _workflow_error(error) from error
+    if any(entry["relink"] for entry in entries):
+        raise PremiereOperationError(
+            "relink is not supported by the pinned adobepy facade without moving originals; clear relink to import or reuse media"
+        )
     resolved = []
+    total_bytes = 0
     for entry in entries:
         path = _allowed_path(
             entry["source_path"],
@@ -1677,6 +1716,12 @@ def import_media_manifest(
             field=f"media[{entry['asset_id']}].source_path",
             must_exist=True,
         )
+        size = path.stat().st_size
+        if size > MAX_FILE_BYTES:
+            raise PremiereOperationError(f"input file exceeds 64 GiB: {path.name}")
+        total_bytes += size
+        if total_bytes > MAX_TOTAL_IMPORT_BYTES:
+            raise PremiereOperationError("combined media input exceeds 256 GiB")
         try:
             digest = _sha256(path)
         except OSError as error:
@@ -1688,9 +1733,6 @@ def import_media_manifest(
                 f"media asset {entry['asset_id']} SHA-256 does not match the manifest"
             )
         resolved.append((entry, path, digest))
-    total_bytes = sum(path.stat().st_size for _entry, path, _digest in resolved)
-    if total_bytes > MAX_TOTAL_IMPORT_BYTES:
-        raise PremiereOperationError("combined media input exceeds 256 GiB")
 
     app = _app(app_factory)
     project = _guarded_project(app, expected_guid, expected_path)
@@ -1705,36 +1747,21 @@ def import_media_manifest(
 
     existing: dict[str, Any] = {}
     walked, truncated = _walk_items(root, MAX_SCAN_ITEMS)
+    if truncated:
+        raise PremiereOperationError(
+            "project item scan exceeded its bound; narrow the project before importing a manifest"
+        )
     for item, _depth in walked:
         key = _comparable_path(str(item.media_path or item.path or ""))
         if key:
             existing.setdefault(key, item)
 
     results = []
-    relinked = 0
     imported_count = 0
     reused_count = 0
     for entry, path, digest in resolved:
         key = _comparable_path(str(path))
         match = existing.get(key)
-        if entry["relink"]:
-            if match is None:
-                raise PremiereOperationError(
-                    f"relink asset {entry['asset_id']} is not present in the active project; "
-                    "import it first or clear relink"
-                )
-            results.append(
-                {
-                    "asset_id": entry["asset_id"],
-                    "source_path": str(path),
-                    "sha256": digest,
-                    "project_item_id": _json_value(match.id),
-                    "name": match.name,
-                    "action": "relinked",
-                }
-            )
-            relinked += 1
-            continue
         if match is not None:
             results.append(
                 {
@@ -1772,7 +1799,6 @@ def import_media_manifest(
     return {
         "items": results,
         "imported_count": imported_count,
-        "relinked_count": relinked,
         "reused_count": reused_count,
         "scan_truncated": truncated,
         "input_bytes": total_bytes,
@@ -1893,6 +1919,7 @@ def _index_manifest_items(
             "path": path,
             "name": item.name,
             "sha256": digest,
+            "duration_seconds": float(getattr(item, "duration", 0.0) or 0.0),
             "item": item,
         }
         ids[entry["asset_id"]] = str(item.id)
@@ -1927,7 +1954,7 @@ def build_timeline_from_sidecar(
         raise _workflow_error(error) from error
     target = _sequence(project, sequence)
 
-    placed = []
+    # Validate every reference, hash, and track collision before the first write.
     for entry in entries:
         asset = assets.get(entry["asset_id"])
         if asset is None:
@@ -1936,6 +1963,25 @@ def build_timeline_from_sidecar(
             raise PremiereOperationError(
                 f"sidecar source identity mismatch for asset {entry['asset_id']}"
             )
+        entry["asset"] = asset
+    clips = sorted(
+        (entry for entry in entries if entry["kind"] == "clip"),
+        key=lambda item: (item["start_seconds"], item["entry_id"]),
+    )
+    occupied: dict[tuple[int, int], float] = {}
+    for clip in clips:
+        key = (clip["video_track"], clip["audio_track"])
+        end = clip["start_seconds"] + clip["asset"]["duration_seconds"]
+        if clip["start_seconds"] < occupied.get(key, 0.0):
+            raise PremiereOperationError(
+                f"overlapping sidecar clips on track pair {key}: {clip['entry_id']}"
+            )
+        occupied[key] = end
+
+    ordered = sorted(entries, key=lambda item: (item["start_seconds"], item["entry_id"]))
+    placed = []
+    for entry in ordered:
+        asset = entry["asset"]
         if entry["kind"] == "clip":
             result = target.insert_project_item(
                 asset["item"],

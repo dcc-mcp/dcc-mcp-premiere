@@ -180,7 +180,8 @@ AME export reports `queued=true`; completion must be verified separately.
 `import_media_manifest`, `create_configured_sequence`, and
 `build_timeline_from_sidecar` accept allowlisted JSON manifests and sidecars.
 Media originals are never moved; each asset is identified by `asset_id`,
-`source_path`, and an optional SHA-256 digest. The sidecar declares
+`source_path`, and an optional SHA-256 digest. In-place relinking is not
+supported and `relink: true` is refused. The sidecar declares
 `sidecar_version: "1"`, `frame_rate`, and `entries` with `entry_id`,
 `asset_id`, `start_timecode` (`HH:MM:SS:FF` or `MM:SS:FF`), and either
 `kind: "clip"` with track indices or `kind: "caption"` with duration and text.
@@ -234,8 +235,10 @@ queue test. For the manifest-driven workflow, provide
 `DCC_MCP_PREMIERE_SMOKE_MANIFEST`, `DCC_MCP_PREMIERE_SMOKE_SIDECAR`, and
 `DCC_MCP_PREMIERE_SMOKE_HANDOFF` to exercise `import_media_manifest`,
 `create_configured_sequence`, `build_timeline_from_sidecar`,
-`verify_export` (when `DCC_MCP_PREMIERE_SMOKE_RENDER` is set), and
-`prepare_ae_handoff` in the same disposable project.
+`verify_export` (set `DCC_MCP_PREMIERE_SMOKE_RENDER` and
+`DCC_MCP_PREMIERE_SMOKE_RENDER_DURATION` together), and `prepare_ae_handoff`
+in the same disposable project (generated dynamically from the active project
+and sequence, so no pre-generated handoff file is needed).
 
 ## Development
 

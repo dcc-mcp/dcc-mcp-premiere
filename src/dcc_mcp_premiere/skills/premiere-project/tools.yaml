@@ -420,15 +420,15 @@ tools:
     source_file: scripts/export_frame.py
   - name: import_media_manifest
     description: >-
-      Import or relink allowlisted media from an explicit manifest without
-      moving originals. Re-running with unchanged paths reuses existing items.
+      Import allowlisted media from an explicit manifest without moving
+      originals. Re-running with unchanged paths reuses existing items.
     input_schema:
       type: object
       required: [manifest_path]
       properties:
         expected_project_guid: {type: string, minLength: 1, maxLength: 256, description: "Refuse (changing nothing) unless the active project has this guid (from inspect_project)."}
         expected_project_path: {type: string, minLength: 1, maxLength: 4096, description: "Refuse (changing nothing) unless the active project is this .prproj."}
-        manifest_path: {type: string, minLength: 1, maxLength: 4096, description: "Allowlisted UTF-8 JSON manifest with media_version '1' and an explicit media array."}
+        manifest_path: {type: string, minLength: 1, maxLength: 4096, description: "Allowlisted UTF-8 JSON manifest with manifest_version '1' and an explicit media array."}
         target_bin: {oneOf: [{type: string, minLength: 1, maxLength: 1024}, {type: integer}]}
       additionalProperties: false
     annotations:

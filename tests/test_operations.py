@@ -39,6 +39,7 @@ class FakeItem:
         self.can_proxy = True
         self.has_proxy = False
         self.is_offline = False
+        self.duration = 1.0
         self.typename = "ProjectItem"
 
     @property
