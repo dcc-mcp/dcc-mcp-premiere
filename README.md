@@ -153,22 +153,57 @@ Project and timeline authoring:
 
 - `create_bin`
 - `import_media`
+- `import_media_manifest`
 - `create_sequence`
+- `create_configured_sequence`
 - `insert_project_item`
 - `overwrite_project_item`
+- `build_timeline_from_sidecar`
 - `create_marker`
 
-Persistence and export:
+Persistence, export, and handoff:
 
 - `save_project`
 - `save_project_as`
 - `queue_sequence_export`
 - `export_frame`
+- `verify_export`
+- `prepare_ae_handoff`
 
 List and scan operations are paginated and bounded. Imports accept at most 100
 files, with per-file and aggregate byte limits. Track indices, marker text,
 frame dimensions, and output extensions are validated before invoking the host.
 AME export reports `queued=true`; completion must be verified separately.
+
+### Timeline workflow and After Effects handoff
+
+`import_media_manifest`, `create_configured_sequence`, and
+`build_timeline_from_sidecar` accept allowlisted JSON manifests and sidecars.
+Media originals are never moved; each asset is identified by `asset_id`,
+`source_path`, and an optional SHA-256 digest. In-place relinking is not
+supported and `relink: true` is refused. The sidecar declares
+`sidecar_version: "1"`, `frame_rate`, and `entries` with `entry_id`,
+`asset_id`, `start_timecode` (`HH:MM:SS:FF` or `MM:SS:FF`), and either
+`kind: "clip"` with declared `duration_seconds` and track indices or
+`kind: "caption"` with duration and text. Clip durations come from the sidecar
+because the typed `adobepy` project-item facade does not expose a duration
+property; overlapping clips on the same video or audio track are rejected
+before editing. Captions are written as `Caption` markers on the target sequence.
+
+`create_configured_sequence` applies width, height, frame rate, and audio
+channel settings through the typed DOM settings API and reports
+`settings.applied`; unsupported hosts return `applied: false` with a reason
+instead of silently accepting a mismatched sequence.
+
+`verify_export` probes a rendered file (PyAV or `ffprobe`) for duration,
+video, and audio streams and rejects mismatches against
+`expected_duration_seconds` within `tolerance_seconds`. If no probe backend is
+installed it fails closed rather than claiming a verified duration.
+
+`prepare_ae_handoff` emits a `premiere-ae-handoff/v1` JSON bundle containing
+project and asset SHA-256 provenance, title-card/chapter deliverables, and
+explicit return-to-Premiere linkage. After Effects execution is delegated to
+an After Effects adapter; this tool does not claim to run AE.
 
 ## Safe local paths
 
@@ -199,7 +234,13 @@ The smoke script uses `dccmcp` for readiness, skill loading, and every
 typed call. It imports media, authors and inspects a sequence, adds a marker,
 saves a verified project copy, exports a verified frame, and prints hashes.
 Set `DCC_MCP_PREMIERE_SMOKE_EPR` to an allowlisted `.epr` file to include an AME
-queue test.
+queue test. For the manifest-driven workflow, provide
+`DCC_MCP_PREMIERE_SMOKE_MANIFEST` and `DCC_MCP_PREMIERE_SMOKE_SIDECAR` to
+exercise `import_media_manifest`, `create_configured_sequence`,
+`build_timeline_from_sidecar`, `verify_export` (set
+`DCC_MCP_PREMIERE_SMOKE_RENDER` and `DCC_MCP_PREMIERE_SMOKE_RENDER_DURATION`
+together), and `prepare_ae_handoff` in the same disposable project (the handoff
+request is generated dynamically from the active project and sequence).
 
 ## Development
 

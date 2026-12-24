@@ -1,0 +1,929 @@
+import hashlib
+import json
+
+import pytest
+
+from dcc_mcp_premiere import operations, workflow
+from tests.test_operations import FakeApp, FakeItem, FakeProject, FakeSequence
+
+
+def _json(path, data):
+    path.write_text(json.dumps(data), encoding="utf-8")
+    return path
+
+
+def _manifest(media, *, version="1"):
+    return {"manifest_version": version, "media": media}
+
+
+def _sidecar(entries, *, frame_rate=24, version="1"):
+    return {"sidecar_version": version, "frame_rate": frame_rate, "entries": entries}
+
+
+def _handoff(project, assets, deliverables, *, sequence=None, version="1"):
+    return {
+        "handoff_version": version,
+        "project": project,
+        "sequence": sequence or {"name": "Main", "frame_rate": 24, "width": 1920, "height": 1080},
+        "assets": assets,
+        "deliverables": deliverables,
+    }
+
+
+@pytest.fixture
+def workflow_env(tmp_path, monkeypatch):
+    monkeypatch.setenv("DCC_MCP_PREMIERE_ALLOWED_INPUT_ROOTS", str(tmp_path))
+    monkeypatch.setenv("DCC_MCP_PREMIERE_ALLOWED_OUTPUT_ROOTS", str(tmp_path))
+    monkeypatch.setenv("DCC_MCP_PREMIERE_ALLOWED_PRESET_ROOTS", str(tmp_path))
+    media = tmp_path / "shot.mov"
+    media.write_bytes(b"media-bytes")
+    digest = hashlib.sha256(b"media-bytes").hexdigest().upper()
+    project_file = tmp_path / "active.prproj"
+    project_file.write_bytes(b"project-bytes")
+    project_digest = hashlib.sha256(b"project-bytes").hexdigest().upper()
+    root = FakeItem("root", "Root", item_type="ROOT", is_bin=True)
+    project = FakeProject(root, FakeSequence(), project_file)
+    app = FakeApp(project)
+    return {
+        "tmp": tmp_path,
+        "media": media,
+        "digest": digest,
+        "project_file": project_file,
+        "project_digest": project_digest,
+        "app": app,
+        "factory": lambda: app,
+    }
+
+
+def test_media_manifest_import_is_idempotent_and_verifies_source_hash(workflow_env):
+    env = workflow_env
+    manifest = _json(
+        env["tmp"] / "manifest.json",
+        _manifest(
+            [
+                {
+                    "asset_id": "shot-1",
+                    "source_path": str(env["media"]),
+                    "expected_sha256": env["digest"],
+                }
+            ]
+        ),
+    )
+    kwargs = {
+        "manifest_path": str(manifest),
+        "expected_project_guid": env["app"].project.guid,
+        "expected_project_path": str(env["project_file"]),
+        "app_factory": env["factory"],
+    }
+    first = operations.import_media_manifest(**kwargs)
+    assert first["imported_count"] == 1
+    assert first["originals_moved"] is False
+    assert first["items"][0]["sha256"] == env["digest"]
+    item_id = first["items"][0]["project_item_id"]
+
+    second = operations.import_media_manifest(**kwargs)
+    assert second["imported_count"] == 0
+    assert second["reused_count"] == 1
+    assert second["items"][0]["project_item_id"] == item_id
+
+    relink = _json(
+        env["tmp"] / "relink.json",
+        _manifest(
+            [
+                {
+                    "asset_id": "shot-1",
+                    "source_path": str(env["media"]),
+                    "expected_sha256": env["digest"],
+                    "relink": True,
+                }
+            ]
+        ),
+    )
+    before = len(env["app"].project.root_item.children)
+    with pytest.raises(operations.PremiereOperationError, match="relink is not supported"):
+        operations.import_media_manifest(manifest_path=str(relink), app_factory=env["factory"])
+    assert len(env["app"].project.root_item.children) == before
+
+    bad = _json(
+        env["tmp"] / "bad-hash.json",
+        _manifest(
+            [
+                {
+                    "asset_id": "shot-1",
+                    "source_path": str(env["media"]),
+                    "expected_sha256": "0" * 64,
+                }
+            ]
+        ),
+    )
+    with pytest.raises(operations.PremiereOperationError, match="SHA-256"):
+        operations.import_media_manifest(manifest_path=str(bad), app_factory=env["factory"])
+
+
+def test_configured_sequence_declares_exact_dimensions_rate_and_channels(workflow_env):
+    env = workflow_env
+    created = operations.create_configured_sequence(
+        name="Master",
+        width=1920,
+        height=1080,
+        frame_rate=23.976,
+        audio_channels=6,
+        expected_project_guid=env["app"].project.guid,
+        expected_project_path=str(env["project_file"]),
+        app_factory=env["factory"],
+    )
+    assert created["sequence"]["name"] == "Master"
+    assert created["declared"] == {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": 23.976,
+        "audio_channels": 6,
+    }
+    assert created["settings"]["applied"] is False
+    assert "reason" in created["settings"]
+    with pytest.raises(operations.PremiereOperationError, match="frame_rate"):
+        operations.create_configured_sequence(
+            name="Bad", width=1920, height=1080, frame_rate=0, app_factory=env["factory"]
+        )
+
+
+def test_sidecar_places_clips_and_captions_with_timecode_and_source_checks(workflow_env):
+    env = workflow_env
+    manifest = _json(
+        env["tmp"] / "manifest.json",
+        _manifest(
+            [
+                {
+                    "asset_id": "shot-1",
+                    "source_path": str(env["media"]),
+                    "expected_sha256": env["digest"],
+                }
+            ]
+        ),
+    )
+    operations.import_media_manifest(manifest_path=str(manifest), app_factory=env["factory"])
+    sidecar = _json(
+        env["tmp"] / "sidecar.json",
+        _sidecar(
+            [
+                {
+                    "entry_id": "e1",
+                    "kind": "clip",
+                    "asset_id": "shot-1",
+                    "expected_sha256": env["digest"],
+                    "start_timecode": "00:00:02:12",
+                    "duration_seconds": 1.0,
+                    "video_track": 1,
+                    "audio_track": 2,
+                },
+                {
+                    "entry_id": "e2",
+                    "kind": "caption",
+                    "asset_id": "shot-1",
+                    "expected_sha256": env["digest"],
+                    "start_timecode": "00:00:01:00",
+                    "duration_seconds": 2.0,
+                    "text": "Chapter 1",
+                },
+            ],
+            frame_rate=24,
+        ),
+    )
+    result = operations.build_timeline_from_sidecar(
+        manifest_path=str(manifest),
+        sidecar_path=str(sidecar),
+        frame_rate=24,
+        expected_project_guid=env["app"].project.guid,
+        expected_project_path=str(env["project_file"]),
+        app_factory=env["factory"],
+    )
+    assert result["clip_count"] == 1
+    assert result["caption_count"] == 1
+    # Entries are applied in ascending start_seconds order to honour ripple inserts.
+    assert result["placed"][0]["entry_id"] == "e2"
+    assert result["placed"][0]["start_seconds"] == pytest.approx(1.0)
+    assert result["placed"][0]["marker"]["name"] == "Chapter 1"
+    assert result["placed"][0]["marker"]["marker_type"] == "Caption"
+    assert result["placed"][1]["entry_id"] == "e1"
+    assert result["placed"][1]["start_seconds"] == pytest.approx(2.5)
+    assert result["placed"][1]["video_track"] == 1
+
+    bad_rate = _json(env["tmp"] / "bad-rate.json", _sidecar([], frame_rate=30))
+    with pytest.raises(operations.PremiereOperationError, match="does not match declared"):
+        operations.build_timeline_from_sidecar(
+            manifest_path=str(manifest),
+            sidecar_path=str(bad_rate),
+            frame_rate=24,
+            app_factory=env["factory"],
+        )
+    over_frames = _json(
+        env["tmp"] / "bad-timecode.json",
+        _sidecar(
+            [
+                {
+                    "entry_id": "bad",
+                    "kind": "clip",
+                    "asset_id": "shot-1",
+                    "start_timecode": "00:00:00:24",
+                    "duration_seconds": 1.0,
+                }
+            ]
+        ),
+    )
+    with pytest.raises(operations.PremiereOperationError, match="frame number"):
+        operations.build_timeline_from_sidecar(
+            manifest_path=str(manifest),
+            sidecar_path=str(over_frames),
+            frame_rate=24,
+            app_factory=env["factory"],
+        )
+    bad_identity = _json(
+        env["tmp"] / "bad-identity.json",
+        _sidecar(
+            [
+                {
+                    "entry_id": "bad-id",
+                    "kind": "clip",
+                    "asset_id": "shot-1",
+                    "expected_sha256": "F" * 64,
+                    "start_timecode": "00:00:00:00",
+                    "duration_seconds": 1.0,
+                }
+            ]
+        ),
+    )
+    with pytest.raises(operations.PremiereOperationError, match="source identity mismatch"):
+        operations.build_timeline_from_sidecar(
+            manifest_path=str(manifest),
+            sidecar_path=str(bad_identity),
+            frame_rate=24,
+            app_factory=env["factory"],
+        )
+
+
+def test_workflow_validation_rejects_duplicates_and_unknown_fields():
+    with pytest.raises(workflow.WorkflowValidationError, match="duplicate asset_id"):
+        workflow.validate_media_manifest(
+            _manifest(
+                [
+                    {"asset_id": "a", "source_path": "/a.mp4"},
+                    {"asset_id": "a", "source_path": "/b.mp4"},
+                ]
+            )
+        )
+    with pytest.raises(workflow.WorkflowValidationError, match="duplicate source_path"):
+        workflow.validate_media_manifest(
+            _manifest(
+                [
+                    {"asset_id": "a", "source_path": "/a.mp4"},
+                    {"asset_id": "b", "source_path": "/a.mp4"},
+                ]
+            )
+        )
+    with pytest.raises(workflow.WorkflowValidationError, match="duplicate entry_id"):
+        workflow.validate_timeline_sidecar(
+            _sidecar(
+                [
+                    {
+                        "entry_id": "e",
+                        "kind": "caption",
+                        "asset_id": "a",
+                        "start_timecode": "00:00:00:00",
+                        "duration_seconds": 1.0,
+                        "text": "One",
+                    },
+                    {
+                        "entry_id": "e",
+                        "kind": "caption",
+                        "asset_id": "a",
+                        "start_timecode": "00:00:00:01",
+                        "duration_seconds": 1.0,
+                        "text": "Two",
+                    },
+                ]
+            ),
+            24,
+        )
+
+
+def test_verify_export_probes_duration_and_streams(workflow_env, monkeypatch):
+    env = workflow_env
+    rendered = env["tmp"] / "render.mp4"
+    rendered.write_bytes(b"rendered-bytes")
+    probe = {
+        "available": True,
+        "backend": "test",
+        "duration_seconds": 12.5,
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": 24.0,
+        "video_stream": True,
+        "audio_stream": True,
+    }
+    monkeypatch.setattr(workflow, "probe_render", lambda *_args, **_kwargs: probe)
+    result = operations.verify_export(
+        output_path=str(rendered), expected_duration_seconds=12.5, tolerance_seconds=0.1
+    )
+    assert result["duration_verified"] is True
+    assert result["audio_verified"] is True
+    assert result["file"]["sha256"] == hashlib.sha256(b"rendered-bytes").hexdigest().upper()
+
+    with pytest.raises(operations.PremiereOperationError, match="does not match expected"):
+        operations.verify_export(output_path=str(rendered), expected_duration_seconds=20.0)
+    probe["audio_stream"] = False
+    with pytest.raises(operations.PremiereOperationError, match="no audio stream"):
+        operations.verify_export(output_path=str(rendered), expected_duration_seconds=12.5)
+    assert (
+        operations.verify_export(
+            output_path=str(rendered),
+            expected_duration_seconds=12.5,
+            allow_missing_audio=True,
+        )["audio_verified"]
+        is False
+    )
+    probe["available"] = False
+    probe["reason"] = "no backend"
+    with pytest.raises(operations.PremiereOperationError, match="could not be probed"):
+        operations.verify_export(output_path=str(rendered), expected_duration_seconds=12.5)
+
+
+def test_probe_render_reports_unavailable_with_invalid_probe(workflow_env, monkeypatch):
+    env = workflow_env
+    rendered = env["tmp"] / "probe.mp4"
+    rendered.write_bytes(b"video")
+    result = workflow.probe_render(rendered, probe_command=["nonexistent-ffprobe-binary"])
+    assert isinstance(result["available"], bool)
+    if not result["available"]:
+        assert result["reason"]
+
+
+def test_prepare_ae_handoff_verifies_provenance_and_return_linkage(workflow_env):
+    env = workflow_env
+    handoff = _json(
+        env["tmp"] / "handoff.json",
+        _handoff(
+            {"path": str(env["project_file"]), "sha256": env["project_digest"]},
+            [
+                {
+                    "asset_id": "title-bg",
+                    "source_path": str(env["media"]),
+                    "sha256": env["digest"],
+                    "role": "title-card",
+                }
+            ],
+            [
+                {
+                    "asset_id": "title-bg",
+                    "title": "Opening Title",
+                    "start_timecode": "00:00:00:00",
+                    "duration_seconds": 4.0,
+                    "return_to_premiere": True,
+                }
+            ],
+        ),
+    )
+    output = env["tmp"] / "ae-handoff.json"
+    result = operations.prepare_ae_handoff(
+        handoff_path=str(handoff),
+        output_path=str(output),
+        expected_project_guid=env["app"].project.guid,
+        expected_project_path=str(env["project_file"]),
+        app_factory=env["factory"],
+    )
+    assert result["prepared"] is True
+    bundle = result["handoff"]
+    assert bundle["handoff_contract"] == workflow.HANDOFF_CONTRACT_VERSION
+    assert bundle["return_to_premiere"]["project_guid"] == env["app"].project.guid
+    assert bundle["return_to_premiere"]["sequence_name"] == "Main"
+    assert bundle["deliverables"][0]["return_to_premiere"] is True
+    assert (
+        json.loads(output.read_text(encoding="utf-8"))["project"]["sha256"] == env["project_digest"]
+    )
+
+    bad = _json(
+        env["tmp"] / "bad-handoff.json",
+        _handoff(
+            {"path": str(env["project_file"]), "sha256": "0" * 64},
+            [
+                {
+                    "asset_id": "title-bg",
+                    "source_path": str(env["media"]),
+                    "sha256": env["digest"],
+                    "role": "title-card",
+                }
+            ],
+            [
+                {
+                    "asset_id": "title-bg",
+                    "title": "Opening Title",
+                    "start_timecode": "00:00:00:00",
+                    "duration_seconds": 4.0,
+                    "return_to_premiere": True,
+                }
+            ],
+        ),
+    )
+    with pytest.raises(operations.PremiereOperationError, match="SHA-256"):
+        operations.prepare_ae_handoff(
+            handoff_path=str(bad),
+            output_path=str(env["tmp"] / "other.json"),
+            app_factory=env["factory"],
+        )
+
+
+def test_configured_sequence_dom_path_checks_guid_methods_and_applies_transaction(
+    workflow_env, monkeypatch
+):
+    """The real UXP SequenceSettings transaction is exercised when the bridge offers it."""
+    from adobe.core.dom import DomObject
+
+    env = workflow_env
+    calls = []
+
+    class FakeDomObject(DomObject):
+        def __init__(self, name, *, get_map=None, call_map=None):
+            self.name = name
+            self.get_map = get_map or {}
+            self.call_map = call_map or {}
+            self.released = False
+            self.type_name = None
+            self.reference = name
+
+        def get(self, member):
+            calls.append(("get", self.name, member))
+            return self.get_map.get(member)
+
+        def call(self, member, *args, **kwargs):
+            calls.append(("call", self.name, member, args, kwargs))
+            value = self.call_map.get(member)
+            return value(*args, **kwargs) if callable(value) else value
+
+    state = {"width": 1920, "height": 1080, "frame_rate": 24.0, "audio_channels": 2}
+
+    def setter_for(field):
+        def _set(value, **_kwargs):
+            state[field] = value
+            return True
+
+        return _set
+
+    def getter_for(field):
+        def _get(**_kwargs):
+            return state[field]
+
+        return _get
+
+    settings = FakeDomObject(
+        "settings",
+        get_map={
+            "setVideoFrameWidth": FakeDomObject("setVideoFrameWidth"),
+            "setVideoFrameHeight": FakeDomObject("setVideoFrameHeight"),
+            "setVideoFrameRate": FakeDomObject("setVideoFrameRate"),
+            "setAudioChannelCount": FakeDomObject("setAudioChannelCount"),
+            "getVideoFrameWidth": FakeDomObject("getVideoFrameWidth"),
+            "getVideoFrameHeight": FakeDomObject("getVideoFrameHeight"),
+            "getVideoFrameRate": FakeDomObject("getVideoFrameRate"),
+            "getAudioChannelCount": FakeDomObject("getAudioChannelCount"),
+        },
+        call_map={
+            "setVideoFrameWidth": setter_for("width"),
+            "setVideoFrameHeight": setter_for("height"),
+            "setVideoFrameRate": setter_for("frame_rate"),
+            "setAudioChannelCount": setter_for("audio_channels"),
+            "getVideoFrameWidth": getter_for("width"),
+            "getVideoFrameHeight": getter_for("height"),
+            "getVideoFrameRate": getter_for("frame_rate"),
+            "getAudioChannelCount": getter_for("audio_channels"),
+        },
+    )
+    action = FakeDomObject("action")
+    stale_state = {"width": 1280, "height": 1080, "frame_rate": 24.0, "audio_channels": 2}
+    readback_settings = FakeDomObject(
+        "stale-settings",
+        get_map={
+            "getVideoFrameWidth": FakeDomObject("getVideoFrameWidth"),
+            "getVideoFrameHeight": FakeDomObject("getVideoFrameHeight"),
+            "getVideoFrameRate": FakeDomObject("getVideoFrameRate"),
+            "getAudioChannelCount": FakeDomObject("getAudioChannelCount"),
+        },
+        call_map={
+            "getVideoFrameWidth": lambda: stale_state["width"],
+            "getVideoFrameHeight": lambda: stale_state["height"],
+            "getVideoFrameRate": lambda: stale_state["frame_rate"],
+            "getAudioChannelCount": lambda: stale_state["audio_channels"],
+        },
+    )
+    readback_enabled = {"value": False}
+    dom_sequence = FakeDomObject(
+        "sequence",
+        call_map={
+            "getSettings": lambda: readback_settings if readback_enabled["value"] else settings,
+            "createSetSettingsAction": lambda _s: (
+                action if state["width"] == 1920 and state["frame_rate"] == 23.976 else None
+            ),
+        },
+    )
+    project_class = FakeDomObject(
+        "Project",
+        call_map={"getActiveProject": lambda: FakeDomObject("project", get_map={"guid": "GUID-1"})},
+    )
+    sequence_class = FakeDomObject("Sequence", call_map={"fromId": lambda _id: dom_sequence})
+    module = FakeDomObject("module", get_map={"Project": project_class, "Sequence": sequence_class})
+    app_root = FakeDomObject(
+        "app",
+        get_map={"executeCommand": FakeDomObject("executeCommand")},
+        call_map={"executeCommand": lambda _action, **_kw: True},
+    )
+
+    class FakeDom:
+        def root(self, name):
+            calls.append(("root", name))
+            return module if name == "module" else app_root
+
+        def release(self, reference):
+            reference.released = True
+
+    required = []
+    env["app"].require_method = lambda ns, method: required.append((ns, method))
+    env["app"].dom = FakeDom()
+    # DomObject is imported lazily inside _set_sequence_settings.
+    import adobe.core.dom as adobe_dom
+
+    monkeypatch.setattr(adobe_dom, "DomObject", FakeDomObject)
+
+    created = operations.create_configured_sequence(
+        name="Master",
+        width=1920,
+        height=1080,
+        frame_rate=23.976,
+        audio_channels=6,
+        expected_project_guid="guid-1",
+        app_factory=env["factory"],
+    )
+    assert created["settings"]["applied"] is True
+    assert created["settings"]["source"] == "dom.sequence.createSetSettingsAction"
+    assert created["settings"]["readback"] == {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": 23.976,
+        "audio_channels": 6,
+    }
+    assert ("dom", "set") in required
+    assert ("get", "settings", "getVideoFrameWidth") in calls
+    setter_call = ("call", "settings", "setVideoFrameRate", (23.976,), {"mutating": True})
+    assert setter_call in calls
+    action_call = ("call", "sequence", "createSetSettingsAction", (settings,), {})
+    execute_call = ("call", "app", "executeCommand", (action,), {"mutating": True})
+    assert action_call in calls and execute_call in calls
+    assert calls.index(setter_call) < calls.index(action_call) < calls.index(execute_call)
+    assert ("call", "settings", "getVideoFrameWidth", (), {}) in calls
+    assert settings.released is True
+
+    # A readback mismatch must not be reported as applied.
+    readback_enabled["value"] = True
+    mismatched_readback = operations.create_configured_sequence(
+        name="MismatchReadback",
+        width=1920,
+        height=1080,
+        frame_rate=23.976,
+        audio_channels=6,
+        app_factory=env["factory"],
+    )
+    assert mismatched_readback["settings"]["applied"] is False
+    assert "readback_mismatch" in mismatched_readback["settings"]["reason"]
+
+    # A project switch between acquisition and the DOM write must refuse the write.
+    calls.clear()
+    readback_enabled["value"] = False
+    project_class.call_map["getActiveProject"] = lambda: FakeDomObject(
+        "project", get_map={"guid": "OTHER-GUID"}
+    )
+    mismatched = operations.create_configured_sequence(
+        name="Mismatch",
+        width=1920,
+        height=1080,
+        frame_rate=24,
+        app_factory=env["factory"],
+    )
+    assert mismatched["settings"] == {"applied": False, "reason": "project_changed_during_read"}
+    assert not any(item[0] == "call" and item[2] == "createSetSettingsAction" for item in calls)
+
+
+def test_drop_frame_timecode_is_rejected():
+    with pytest.raises(workflow.WorkflowValidationError, match="drop-frame"):
+        workflow.timecode_to_seconds("00:00:10;00", 29.97, "start_timecode")
+    assert workflow.timecode_to_seconds("00:00:02:12", 24, "start_timecode") == pytest.approx(2.5)
+
+
+def test_validate_handoff_checks_asset_ids_and_timecodes():
+    asset = {
+        "asset_id": "title",
+        "source_path": "title.png",
+        "sha256": "A" * 64,
+        "role": "title-card",
+    }
+    base = _handoff(
+        {"path": "active.prproj", "sha256": "B" * 64},
+        [asset],
+        [
+            {
+                "asset_id": "title",
+                "title": "Opening",
+                "start_timecode": "00:00:01:00",
+                "duration_seconds": 3.0,
+                "return_to_premiere": True,
+            }
+        ],
+        sequence={"name": "Main", "frame_rate": 24, "width": 1920, "height": 1080},
+    )
+    valid = workflow.validate_handoff(base)
+    assert valid["deliverables"][0]["start_seconds"] == pytest.approx(1.0)
+
+    dup = dict(base, assets=[asset, dict(asset)])
+    with pytest.raises(workflow.WorkflowValidationError, match="duplicate handoff asset_id"):
+        workflow.validate_handoff(dup)
+
+    unknown = dict(base, deliverables=[dict(base["deliverables"][0], asset_id="unknown")])
+    with pytest.raises(workflow.WorkflowValidationError, match="not declared in assets"):
+        workflow.validate_handoff(unknown)
+
+    bad_tc = dict(base, deliverables=[dict(base["deliverables"][0], start_timecode="00:00:00:24")])
+    with pytest.raises(workflow.WorkflowValidationError, match="frame number"):
+        workflow.validate_handoff(bad_tc)
+
+    drop_tc = dict(base, deliverables=[dict(base["deliverables"][0], start_timecode="00:00:10;00")])
+    with pytest.raises(workflow.WorkflowValidationError, match="drop-frame"):
+        workflow.validate_handoff(drop_tc)
+
+
+def test_prepare_ae_handoff_wraps_disk_read_errors(workflow_env):
+    env = workflow_env
+    handoff = _json(
+        env["tmp"] / "handoff.json",
+        _handoff(
+            {"path": str(env["project_file"]), "sha256": env["project_digest"]},
+            [
+                {
+                    "asset_id": "title-bg",
+                    "source_path": str(env["media"]),
+                    "sha256": env["digest"],
+                    "role": "title-card",
+                }
+            ],
+            [
+                {
+                    "asset_id": "title-bg",
+                    "title": "Opening Title",
+                    "start_timecode": "00:00:00:00",
+                    "duration_seconds": 4.0,
+                    "return_to_premiere": True,
+                }
+            ],
+        ),
+    )
+    env["project_file"].unlink()
+    with pytest.raises(operations.PremiereOperationError, match="cannot be read from disk"):
+        operations.prepare_ae_handoff(
+            handoff_path=str(handoff),
+            output_path=str(env["tmp"] / "out.json"),
+            app_factory=env["factory"],
+        )
+
+
+def test_timecode_to_seconds_uses_frame_count_for_fractional_frame_rate():
+    rate = 24000 / 1001
+    assert workflow.timecode_to_seconds("00:10:00:00", rate, "start_timecode") == pytest.approx(
+        600.6
+    )
+    assert workflow.timecode_to_seconds("00:00:01:00", rate, "start_timecode") == pytest.approx(
+        1.001
+    )
+    with pytest.raises(workflow.WorkflowValidationError, match="frame number"):
+        workflow.timecode_to_seconds("00:00:00:24", rate, "start_timecode")
+
+
+def test_sidecar_preflights_all_entries_before_writing_and_rejects_overlaps(workflow_env):
+    env = workflow_env
+    manifest = _json(
+        env["tmp"] / "manifest.json",
+        _manifest(
+            [
+                {
+                    "asset_id": "shot-1",
+                    "source_path": str(env["media"]),
+                    "expected_sha256": env["digest"],
+                }
+            ]
+        ),
+    )
+    operations.import_media_manifest(manifest_path=str(manifest), app_factory=env["factory"])
+    bad_identity = _json(
+        env["tmp"] / "bad-identity.json",
+        _sidecar(
+            [
+                {
+                    "entry_id": "first",
+                    "kind": "clip",
+                    "asset_id": "shot-1",
+                    "start_timecode": "00:00:00:00",
+                    "duration_seconds": 1.0,
+                },
+                {
+                    "entry_id": "second",
+                    "kind": "clip",
+                    "asset_id": "unknown-asset",
+                    "start_timecode": "00:00:01:00",
+                    "duration_seconds": 1.0,
+                },
+            ]
+        ),
+    )
+    with pytest.raises(operations.PremiereOperationError, match="unknown asset"):
+        operations.build_timeline_from_sidecar(
+            manifest_path=str(manifest),
+            sidecar_path=str(bad_identity),
+            frame_rate=24,
+            app_factory=env["factory"],
+        )
+    assert env["app"].project.active_sequence.edits == []
+
+    overlap = _json(
+        env["tmp"] / "overlap.json",
+        _sidecar(
+            [
+                {
+                    "entry_id": "first",
+                    "kind": "clip",
+                    "asset_id": "shot-1",
+                    "start_timecode": "00:00:00:00",
+                    "duration_seconds": 1.0,
+                },
+                {
+                    "entry_id": "second",
+                    "kind": "clip",
+                    "asset_id": "shot-1",
+                    "start_timecode": "00:00:00:12",
+                    "duration_seconds": 1.0,
+                },
+            ]
+        ),
+    )
+    with pytest.raises(operations.PremiereOperationError, match="overlapping sidecar clips"):
+        operations.build_timeline_from_sidecar(
+            manifest_path=str(manifest),
+            sidecar_path=str(overlap),
+            frame_rate=24,
+            app_factory=env["factory"],
+        )
+    assert env["app"].project.active_sequence.edits == []
+
+
+def test_sidecar_clip_duration_is_required_and_single_track_conflicts_rejected(workflow_env):
+    env = workflow_env
+    manifest = _json(
+        env["tmp"] / "manifest.json",
+        _manifest(
+            [
+                {
+                    "asset_id": "shot-1",
+                    "source_path": str(env["media"]),
+                    "expected_sha256": env["digest"],
+                }
+            ]
+        ),
+    )
+    operations.import_media_manifest(manifest_path=str(manifest), app_factory=env["factory"])
+
+    missing_duration = _json(
+        env["tmp"] / "missing-duration.json",
+        _sidecar(
+            [
+                {
+                    "entry_id": "e1",
+                    "kind": "clip",
+                    "asset_id": "shot-1",
+                    "start_timecode": "00:00:00:00",
+                }
+            ]
+        ),
+    )
+    with pytest.raises(operations.PremiereOperationError, match="duration_seconds"):
+        operations.build_timeline_from_sidecar(
+            manifest_path=str(manifest),
+            sidecar_path=str(missing_duration),
+            frame_rate=24,
+            app_factory=env["factory"],
+        )
+
+    shared_video_track = _json(
+        env["tmp"] / "shared-video.json",
+        _sidecar(
+            [
+                {
+                    "entry_id": "e1",
+                    "kind": "clip",
+                    "asset_id": "shot-1",
+                    "start_timecode": "00:00:00:00",
+                    "duration_seconds": 2.0,
+                    "video_track": 0,
+                    "audio_track": 0,
+                },
+                {
+                    "entry_id": "e2",
+                    "kind": "clip",
+                    "asset_id": "shot-1",
+                    "start_timecode": "00:00:01:00",
+                    "duration_seconds": 2.0,
+                    "video_track": 0,
+                    "audio_track": 1,
+                },
+            ]
+        ),
+    )
+    with pytest.raises(
+        operations.PremiereOperationError, match="overlapping sidecar clips on video_track 0"
+    ):
+        operations.build_timeline_from_sidecar(
+            manifest_path=str(manifest),
+            sidecar_path=str(shared_video_track),
+            frame_rate=24,
+            app_factory=env["factory"],
+        )
+    assert env["app"].project.active_sequence.edits == []
+
+
+def test_adjacent_clips_are_allowed_and_duplicate_starts_rejected(workflow_env):
+    env = workflow_env
+    manifest = _json(
+        env["tmp"] / "manifest.json",
+        _manifest(
+            [
+                {
+                    "asset_id": "shot-1",
+                    "source_path": str(env["media"]),
+                    "expected_sha256": env["digest"],
+                }
+            ]
+        ),
+    )
+    operations.import_media_manifest(manifest_path=str(manifest), app_factory=env["factory"])
+    adjacent = _json(
+        env["tmp"] / "adjacent.json",
+        _sidecar(
+            [
+                {
+                    "entry_id": "first",
+                    "kind": "clip",
+                    "asset_id": "shot-1",
+                    "start_timecode": "00:00:00:00",
+                    "duration_seconds": 2.0,
+                },
+                {
+                    "entry_id": "second",
+                    "kind": "clip",
+                    "asset_id": "shot-1",
+                    "start_timecode": "00:00:02:00",
+                    "duration_seconds": 2.0,
+                },
+            ]
+        ),
+    )
+    result = operations.build_timeline_from_sidecar(
+        manifest_path=str(manifest),
+        sidecar_path=str(adjacent),
+        frame_rate=24,
+        app_factory=env["factory"],
+    )
+    assert result["clip_count"] == 2
+    assert [item["entry_id"] for item in result["placed"]] == ["first", "second"]
+
+    duplicate_start = _json(
+        env["tmp"] / "duplicate-start.json",
+        _sidecar(
+            [
+                {
+                    "entry_id": "first",
+                    "kind": "clip",
+                    "asset_id": "shot-1",
+                    "start_timecode": "00:00:00:00",
+                    "duration_seconds": 2.0,
+                },
+                {
+                    "entry_id": "second",
+                    "kind": "clip",
+                    "asset_id": "shot-1",
+                    "start_timecode": "00:00:00:00",
+                    "duration_seconds": 2.0,
+                },
+            ]
+        ),
+    )
+    before = len(env["app"].project.active_sequence.edits)
+    with pytest.raises(operations.PremiereOperationError, match="overlapping sidecar clips"):
+        operations.build_timeline_from_sidecar(
+            manifest_path=str(manifest),
+            sidecar_path=str(duplicate_start),
+            frame_rate=24,
+            app_factory=env["factory"],
+        )
+    assert len(env["app"].project.active_sequence.edits) == before

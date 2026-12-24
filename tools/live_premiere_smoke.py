@@ -128,6 +128,127 @@ def main() -> None:
         )
         summary["ame_job"] = queued["job"]
         summary["typed_tools_exercised"] += 1
+    manifest_value = os.environ.get("DCC_MCP_PREMIERE_SMOKE_MANIFEST")
+    sidecar_value = os.environ.get("DCC_MCP_PREMIERE_SMOKE_SIDECAR")
+    if manifest_value and sidecar_value:
+        manifest = required_file("DCC_MCP_PREMIERE_SMOKE_MANIFEST", {".json"})
+        sidecar = required_file("DCC_MCP_PREMIERE_SMOKE_SIDECAR", {".json"})
+        sidecar_data = json.loads(sidecar.read_text(encoding="utf-8"))
+        rate = float(
+            os.environ.get("DCC_MCP_PREMIERE_SMOKE_FRAME_RATE", sidecar_data["frame_rate"])
+        )
+        payload(
+            call("import_media_manifest", {"manifest_path": str(manifest), "target_bin": bin_id})
+        )
+        workflow_sequence = payload(
+            call(
+                "create_configured_sequence",
+                {
+                    "name": f"DCCMCP_Workflow_{suffix}",
+                    "width": 1920,
+                    "height": 1080,
+                    "frame_rate": rate,
+                },
+            )
+        )
+        workflow_sequence_id = workflow_sequence["sequence"]["id"]
+        timeline = payload(
+            call(
+                "build_timeline_from_sidecar",
+                {
+                    "manifest_path": str(manifest),
+                    "sidecar_path": str(sidecar),
+                    "sequence": workflow_sequence_id,
+                    "frame_rate": rate,
+                },
+            )
+        )
+        summary["workflow_settings"] = workflow_sequence["settings"]
+        if not workflow_sequence["settings"].get("applied"):
+            raise RuntimeError(
+                "create_configured_sequence did not apply declared settings: "
+                + str(workflow_sequence["settings"].get("reason"))
+            )
+        summary["workflow_clips"] = timeline["clip_count"]
+        summary["workflow_captions"] = timeline["caption_count"]
+        summary["typed_tools_exercised"] += 3
+        render_value = os.environ.get("DCC_MCP_PREMIERE_SMOKE_RENDER")
+        duration_value = os.environ.get("DCC_MCP_PREMIERE_SMOKE_RENDER_DURATION")
+        if bool(render_value) != bool(duration_value):
+            raise RuntimeError(
+                "DCC_MCP_PREMIERE_SMOKE_RENDER and DCC_MCP_PREMIERE_SMOKE_RENDER_DURATION must be set together"
+            )
+        if render_value:
+            render = required_file("DCC_MCP_PREMIERE_SMOKE_RENDER", {".mp4", ".mov"})
+            verified = payload(
+                call(
+                    "verify_export",
+                    {
+                        "output_path": str(render),
+                        "expected_duration_seconds": float(duration_value),
+                    },
+                )
+            )
+            summary["verified_render"] = verified["file"]
+            summary["typed_tools_exercised"] += 1
+
+        import hashlib
+
+        def sha256_file(target):
+            digest = hashlib.sha256()
+            with target.open("rb") as stream:
+                for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                    digest.update(chunk)
+            return digest.hexdigest().upper()
+
+        manifest_items = json.loads(manifest.read_text(encoding="utf-8"))["media"]
+        asset_entry = manifest_items[0]
+        asset_path = Path(asset_entry["source_path"])
+        asset_sha = sha256_file(asset_path)
+        saved_project = payload(
+            call("save_project_as", {"path": str(project_path), "overwrite": True})
+        )
+        project_sha = saved_project["file"]["sha256"]
+        handoff_dict = {
+            "handoff_version": "1",
+            "project": {"path": saved_project["project"]["path"], "sha256": project_sha},
+            "sequence": {
+                "name": f"DCCMCP_Workflow_{suffix}",
+                "frame_rate": rate,
+                "width": 1920,
+                "height": 1080,
+            },
+            "assets": [
+                {
+                    "asset_id": asset_entry["asset_id"],
+                    "source_path": str(asset_path),
+                    "sha256": asset_sha,
+                    "role": "title-card",
+                }
+            ],
+            "deliverables": [
+                {
+                    "asset_id": asset_entry["asset_id"],
+                    "title": "Smoke Title Card",
+                    "start_timecode": "00:00:00:00",
+                    "duration_seconds": 2.0,
+                    "return_to_premiere": True,
+                }
+            ],
+        }
+        handoff = root / f"dcc-mcp-ae-handoff-{suffix}.json"
+        handoff.write_text(json.dumps(handoff_dict), encoding="utf-8")
+        bundle = payload(
+            call(
+                "prepare_ae_handoff",
+                {
+                    "handoff_path": str(handoff),
+                    "output_path": str(root / f"dcc-mcp-ae-bundle-{suffix}.json"),
+                },
+            )
+        )
+        summary["ae_handoff"] = bundle["file"]
+        summary["typed_tools_exercised"] += 1
     print(json.dumps(summary, sort_keys=True))
 
 

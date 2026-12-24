@@ -39,6 +39,7 @@ class FakeItem:
         self.can_proxy = True
         self.has_proxy = False
         self.is_offline = False
+        self.duration = 1.0
         self.typename = "ProjectItem"
 
     @property
@@ -508,6 +509,79 @@ def _write_tool_calls(tmp_path, monkeypatch, *, create_parents=False):
     monkeypatch.setenv("DCC_MCP_PREMIERE_ALLOWED_INPUT_ROOTS", str(tmp_path))
     monkeypatch.setenv("DCC_MCP_PREMIERE_ALLOWED_OUTPUT_ROOTS", str(tmp_path))
     monkeypatch.setenv("DCC_MCP_PREMIERE_ALLOWED_PRESET_ROOTS", str(tmp_path))
+    import hashlib
+    import json
+
+    digest = hashlib.sha256(b"media").hexdigest()
+    manifest_file = tmp_path / "guard-manifest.json"
+    manifest_file.write_text(
+        json.dumps(
+            {
+                "manifest_version": "1",
+                "media": [
+                    {
+                        "asset_id": "guard-asset",
+                        "source_path": str(media),
+                        "expected_sha256": digest,
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    sidecar_file = tmp_path / "guard-sidecar.json"
+    sidecar_file.write_text(
+        json.dumps(
+            {
+                "sidecar_version": "1",
+                "frame_rate": 24,
+                "entries": [
+                    {
+                        "entry_id": "guard-entry",
+                        "kind": "caption",
+                        "asset_id": "guard-asset",
+                        "start_timecode": "00:00:01:00",
+                        "duration_seconds": 2.0,
+                        "text": "Guard caption",
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    handoff_file = tmp_path / "guard-handoff.json"
+    handoff_file.write_text(
+        json.dumps(
+            {
+                "handoff_version": "1",
+                "project": {"path": "C:/elsewhere/other.prproj", "sha256": "0" * 64},
+                "sequence": {
+                    "name": "Main",
+                    "frame_rate": 24,
+                    "width": 1920,
+                    "height": 1080,
+                },
+                "assets": [
+                    {
+                        "asset_id": "title",
+                        "source_path": str(media),
+                        "sha256": digest,
+                        "role": "title-card",
+                    }
+                ],
+                "deliverables": [
+                    {
+                        "asset_id": "title",
+                        "title": "Title Card",
+                        "start_timecode": "00:00:00:00",
+                        "duration_seconds": 3.0,
+                        "return_to_premiere": True,
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
     nested = tmp_path / "missing-parent"
     return {
         "create_bin": {"name": "guard-bin"},
@@ -534,6 +608,22 @@ def _write_tool_calls(tmp_path, monkeypatch, *, create_parents=False):
             else str(tmp_path / "frame.png"),
             "time": 0.0,
             "create_parents": create_parents,
+        },
+        "import_media_manifest": {"manifest_path": str(manifest_file)},
+        "create_configured_sequence": {
+            "name": "guard-configured",
+            "width": 1920,
+            "height": 1080,
+            "frame_rate": 24,
+        },
+        "build_timeline_from_sidecar": {
+            "manifest_path": str(manifest_file),
+            "sidecar_path": str(sidecar_file),
+            "frame_rate": 24,
+        },
+        "prepare_ae_handoff": {
+            "handoff_path": str(handoff_file),
+            "output_path": str(tmp_path / "handoff-out.json"),
         },
     }
 

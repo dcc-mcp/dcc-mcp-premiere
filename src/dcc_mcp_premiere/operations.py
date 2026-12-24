@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import math
 import ntpath
 import os
@@ -20,6 +21,8 @@ from adobe.core.errors import (
     MethodNotFoundError,
 )
 from adobe.premiere import Premiere
+
+from . import workflow
 
 MAX_TEXT = 512
 MAX_COMMENT = 4096
@@ -40,6 +43,10 @@ _ASCII_UPPER_TABLE = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmn
 
 class PremiereOperationError(ValueError):
     """An expected, user-correctable Premiere operation error."""
+
+
+def _workflow_error(error: Exception) -> PremiereOperationError:
+    return PremiereOperationError(str(error))
 
 
 def _app(app_factory=Premiere):
@@ -1500,3 +1507,659 @@ def export_frame(
     )
     evidence = _verified_changed_output(target, previous)
     return {"job": _job_data(job), "exported": True, "file": evidence}
+
+
+# ---------------------------------------------------------------------------
+# Workflow operations: manifest import/relink, sequence settings, sidecar
+# authoring, post-export probe, and explicit After Effects handoff.
+# ---------------------------------------------------------------------------
+
+
+def _manifest_path(value: str, field: str) -> Path:
+    return _allowed_path(
+        value,
+        variable="DCC_MCP_PREMIERE_ALLOWED_INPUT_ROOTS",
+        field=field,
+        must_exist=True,
+        extensions={".json"},
+    )
+
+
+def _workflow_frame_rate(value: Any) -> float:
+    rate = _number(value, "frame_rate", 0.001)
+    if rate > 240:
+        raise PremiereOperationError("frame_rate must be at most 240")
+    return rate
+
+
+def _read_sequence_settings(settings: Any) -> dict[str, Any]:
+    """Read back declared settings through the UXP SequenceSettings getters."""
+    values: dict[str, Any] = {}
+    for method, field in (
+        ("getVideoFrameWidth", "width"),
+        ("getVideoFrameHeight", "height"),
+        ("getVideoFrameRate", "frame_rate"),
+        ("getAudioChannelCount", "audio_channels"),
+    ):
+        values[field] = settings.call(method)
+    return values
+
+
+def _set_sequence_settings(
+    app: Any,
+    project: Any,
+    sequence: Any,
+    *,
+    width: int,
+    height: int,
+    frame_rate: float,
+    channels: int,
+) -> dict[str, Any]:
+    """Apply declared sequence settings through the typed DOM UXP settings API.
+
+    Premiere 25.6+ UXP exposes ``SequenceSettings`` getter/setter methods and
+    applies them via ``sequence.createSetSettingsAction(settings)`` followed by
+    ``app.executeCommand(action)``. adobepy 0.12.0 does not publish that
+    transaction, so unsupported hosts return ``applied=False`` with an explicit
+    reason rather than issuing invalid calls or claiming an unverified write.
+    """
+    unsupported = {
+        "applied": False,
+        "reason": "unsupported_host_api: UXP SequenceSettings transaction is unavailable in adobepy 0.12.0",
+    }
+    from adobe.core.dom import DomObject
+
+    require_method = getattr(app, "require_method", None)
+    if require_method is not None:
+        try:
+            for method in ("root", "get", "set", "call", "release"):
+                require_method("dom", method)
+        except AdobePythonError as error:
+            return {"applied": False, "reason": "dom_capability_unavailable: " + str(error)}
+    dom = getattr(app, "dom", None)
+    if dom is None:
+        return {"applied": False, "reason": "dom_namespace_unavailable"}
+    tracked: list[Any] = []
+
+    def track(value: Any) -> Any:
+        if isinstance(value, DomObject):
+            tracked.append(value)
+        return value
+
+    def is_dom(value: Any) -> bool:
+        return isinstance(value, DomObject)
+
+    try:
+        module = track(dom.root("module"))
+        project_class = track(module.get("Project"))
+        sequence_class = track(module.get("Sequence"))
+        if not is_dom(project_class) or not is_dom(sequence_class):
+            return {"applied": False, "reason": "dom_sequence_api_unavailable"}
+        dom_project = track(project_class.call("getActiveProject"))
+        if not is_dom(dom_project):
+            return {"applied": False, "reason": "dom_project_unavailable"}
+        expected_guid = _guid_text(project.guid, DomObject, track)
+        dom_guid = _guid_text(dom_project.get("guid"), DomObject, track)
+        if expected_guid is None or dom_guid is None or expected_guid != dom_guid:
+            return {"applied": False, "reason": "project_changed_during_read"}
+        dom_sequence = track(sequence_class.call("fromId", str(sequence.id)))
+        if not is_dom(dom_sequence):
+            return {"applied": False, "reason": "dom_sequence_unavailable"}
+        app_root = track(dom.root("app"))
+        execute = track(app_root.get("executeCommand"))
+        settings = track(dom_sequence.call("getSettings"))
+        if not is_dom(settings) or not is_dom(execute):
+            return {"applied": False, "reason": "dom_sequence_settings_unavailable"}
+        for getter_name in (
+            "getVideoFrameWidth",
+            "getVideoFrameHeight",
+            "getVideoFrameRate",
+            "getAudioChannelCount",
+        ):
+            if not is_dom(track(settings.get(getter_name))):
+                return unsupported
+        # Mutate settings first, then create the action from the updated object.
+        for setter_name, value in (
+            ("setVideoFrameWidth", width),
+            ("setVideoFrameHeight", height),
+            ("setVideoFrameRate", frame_rate),
+            ("setAudioChannelCount", channels),
+        ):
+            settings.call(setter_name, value, mutating=True)
+        action = track(dom_sequence.call("createSetSettingsAction", settings))
+        if not is_dom(action):
+            return unsupported
+        result = app_root.call("executeCommand", action, mutating=True)
+        if result is False:
+            return {"applied": False, "reason": "sequence_settings_command_rejected"}
+        refreshed = track(dom_sequence.call("getSettings"))
+        if not is_dom(refreshed):
+            return {"applied": False, "reason": "sequence_settings_readback_unavailable"}
+        readback = _read_sequence_settings(refreshed)
+        expected = {
+            "width": width,
+            "height": height,
+            "frame_rate": frame_rate,
+            "audio_channels": channels,
+        }
+        for key, want in expected.items():
+            got = readback.get(key)
+            if isinstance(got, (int, float)) and not isinstance(got, bool):
+                if not math.isclose(float(got), float(want), rel_tol=1e-6, abs_tol=1e-6):
+                    return {
+                        "applied": False,
+                        "reason": f"sequence_settings_readback_mismatch: {key}",
+                    }
+            elif got != want:
+                return {"applied": False, "reason": f"sequence_settings_readback_mismatch: {key}"}
+        return {
+            "applied": True,
+            "width": width,
+            "height": height,
+            "frame_rate": frame_rate,
+            "audio_channels": channels,
+            "readback": readback,
+            "source": "dom.sequence.createSetSettingsAction",
+        }
+    except (AdobePythonError, AttributeError, TypeError, TimeoutError) as error:
+        return {"applied": False, "reason": "unsupported_host_api: " + str(error)}
+    finally:
+        for reference in tracked:
+            try:
+                dom.release(reference)
+            except Exception:
+                pass
+
+
+def import_media_manifest(
+    *,
+    manifest_path: str,
+    target_bin: Any = None,
+    expected_project_guid: Optional[str] = None,
+    expected_project_path: Optional[str] = None,
+    app_factory=Premiere,
+) -> dict[str, Any]:
+    """Import or relink media from an explicit manifest without moving originals."""
+    expected_guid, expected_path = _parse_expected_project(
+        expected_project_guid, expected_project_path
+    )
+    manifest_file = _manifest_path(manifest_path, "manifest_path")
+    try:
+        entries = workflow.validate_media_manifest(
+            workflow.load_sidecar(manifest_file, "manifest_path")
+        )
+    except workflow.WorkflowValidationError as error:
+        raise _workflow_error(error) from error
+    if any(entry["relink"] for entry in entries):
+        raise PremiereOperationError(
+            "relink is not supported by the pinned adobepy facade without moving originals; clear relink to import or reuse media"
+        )
+    resolved = []
+    total_bytes = 0
+    for entry in entries:
+        path = _allowed_path(
+            entry["source_path"],
+            variable="DCC_MCP_PREMIERE_ALLOWED_INPUT_ROOTS",
+            field=f"media[{entry['asset_id']}].source_path",
+            must_exist=True,
+        )
+        size = path.stat().st_size
+        if size > MAX_FILE_BYTES:
+            raise PremiereOperationError(f"input file exceeds 64 GiB: {path.name}")
+        total_bytes += size
+        if total_bytes > MAX_TOTAL_IMPORT_BYTES:
+            raise PremiereOperationError("combined media input exceeds 256 GiB")
+        try:
+            digest = _sha256(path)
+        except OSError as error:
+            raise PremiereOperationError(
+                f"media asset {entry['asset_id']} cannot be read from disk: {error}"
+            ) from error
+        if entry["expected_sha256"] is not None and digest != entry["expected_sha256"]:
+            raise PremiereOperationError(
+                f"media asset {entry['asset_id']} SHA-256 does not match the manifest"
+            )
+        resolved.append((entry, path, digest))
+
+    app = _app(app_factory)
+    project = _guarded_project(app, expected_guid, expected_path)
+    bin_item = (
+        project.root_item
+        if target_bin is None
+        else _project_item(project, target_bin, require_bin=True)
+    )
+    root = project.root_item
+    if bin_item is None or root is None:
+        raise PremiereOperationError("Premiere project has no root bin")
+
+    existing: dict[str, Any] = {}
+    walked, truncated = _walk_items(root, MAX_SCAN_ITEMS)
+    if truncated:
+        raise PremiereOperationError(
+            "project item scan exceeded its bound; narrow the project before importing a manifest"
+        )
+    for item, _depth in walked:
+        key = _comparable_path(str(item.media_path or item.path or ""))
+        if key:
+            existing.setdefault(key, item)
+
+    results = []
+    imported_count = 0
+    reused_count = 0
+    for entry, path, digest in resolved:
+        key = _comparable_path(str(path))
+        match = existing.get(key)
+        if match is not None:
+            results.append(
+                {
+                    "asset_id": entry["asset_id"],
+                    "source_path": str(path),
+                    "sha256": digest,
+                    "project_item_id": _json_value(match.id),
+                    "name": match.name,
+                    "action": "reused",
+                }
+            )
+            reused_count += 1
+            continue
+        imported = project.import_files(
+            [str(path)],
+            target_bin=bin_item,
+            suppress_ui=True,
+            command_name="DCC-MCP import media manifest",
+        )
+        if not imported:
+            raise PremiereOperationError(f"Premiere did not import media asset {entry['asset_id']}")
+        item = imported[0]
+        existing[key] = item
+        imported_count += 1
+        results.append(
+            {
+                "asset_id": entry["asset_id"],
+                "source_path": str(path),
+                "sha256": digest,
+                "project_item_id": _json_value(item.id),
+                "name": item.name,
+                "action": "imported",
+            }
+        )
+    return {
+        "items": results,
+        "imported_count": imported_count,
+        "reused_count": reused_count,
+        "scan_truncated": truncated,
+        "input_bytes": total_bytes,
+        "originals_moved": False,
+    }
+
+
+def create_configured_sequence(
+    *,
+    name: str,
+    width: int,
+    height: int,
+    frame_rate: float,
+    audio_channels: int = 2,
+    preset_path: Optional[str] = None,
+    expected_project_guid: Optional[str] = None,
+    expected_project_path: Optional[str] = None,
+    app_factory=Premiere,
+) -> dict[str, Any]:
+    """Create a sequence from declared width, height, frame rate, and audio settings."""
+    expected_guid, expected_path = _parse_expected_project(
+        expected_project_guid, expected_project_path
+    )
+    clean_name = _text(name, "name", 256)
+    clean_width = _integer(width, "width", 16, 16384)
+    clean_height = _integer(height, "height", 16, 16384)
+    if clean_width * clean_height > 100_000_000:
+        raise PremiereOperationError("frame dimensions exceed 100 million pixels")
+    clean_rate = _workflow_frame_rate(frame_rate)
+    clean_channels = _integer(audio_channels, "audio_channels", 1, 8)
+    preset = None
+    if preset_path is not None:
+        preset = _allowed_path(
+            preset_path,
+            variable="DCC_MCP_PREMIERE_ALLOWED_PRESET_ROOTS",
+            field="preset_path",
+            must_exist=True,
+            extensions={".sqpreset"},
+        )
+    app = _app(app_factory)
+    project = _guarded_project(app, expected_guid, expected_path)
+    created = project.create_sequence(
+        clean_name,
+        preset_path=str(preset) if preset is not None else None,
+        command_name="DCC-MCP create configured sequence",
+    )
+    settings = _set_sequence_settings(
+        app,
+        project,
+        created,
+        width=clean_width,
+        height=clean_height,
+        frame_rate=clean_rate,
+        channels=clean_channels,
+    )
+    return {
+        "sequence": _sequence_data(created),
+        "settings": settings,
+        "declared": {
+            "width": clean_width,
+            "height": clean_height,
+            "frame_rate": clean_rate,
+            "audio_channels": clean_channels,
+        },
+        "created": True,
+    }
+
+
+def _index_manifest_items(
+    app: Any, manifest_path: str, expected_guid: Optional[str], expected_path: Optional[str]
+) -> tuple[Any, dict[str, dict[str, Any]], dict[str, str]]:
+    manifest_file = _manifest_path(manifest_path, "manifest_path")
+    try:
+        entries = workflow.validate_media_manifest(
+            workflow.load_sidecar(manifest_file, "manifest_path")
+        )
+    except workflow.WorkflowValidationError as error:
+        raise _workflow_error(error) from error
+    project = _guarded_project(app, expected_guid, expected_path)
+    root = project.root_item
+    if root is None:
+        raise PremiereOperationError("Premiere project has no root bin")
+    walked, truncated = _walk_items(root, MAX_SCAN_ITEMS)
+    if truncated:
+        raise PremiereOperationError(
+            "project item scan exceeded its bound; narrow the project before building a timeline"
+        )
+    by_path: dict[str, Any] = {}
+    for item, _depth in walked:
+        key = _comparable_path(str(item.media_path or item.path or ""))
+        if key:
+            by_path.setdefault(key, item)
+    assets: dict[str, dict[str, Any]] = {}
+    ids: dict[str, str] = {}
+    for entry in entries:
+        path = _allowed_path(
+            entry["source_path"],
+            variable="DCC_MCP_PREMIERE_ALLOWED_INPUT_ROOTS",
+            field=f"media[{entry['asset_id']}].source_path",
+            must_exist=True,
+        )
+        try:
+            digest = _sha256(path)
+        except OSError as error:
+            raise PremiereOperationError(
+                f"media asset {entry['asset_id']} cannot be read from disk: {error}"
+            ) from error
+        if entry["expected_sha256"] is not None and digest != entry["expected_sha256"]:
+            raise PremiereOperationError(
+                f"media asset {entry['asset_id']} SHA-256 does not match the manifest"
+            )
+        item = by_path.get(_comparable_path(str(path)))
+        if item is None:
+            raise PremiereOperationError(
+                f"media asset {entry['asset_id']} is not in the active project; import it first"
+            )
+        assets[entry["asset_id"]] = {
+            "path": path,
+            "name": item.name,
+            "sha256": digest,
+            "item": item,
+        }
+        ids[entry["asset_id"]] = str(item.id)
+    return project, assets, ids
+
+
+def build_timeline_from_sidecar(
+    *,
+    manifest_path: str,
+    sidecar_path: str,
+    sequence: Any = None,
+    frame_rate: float,
+    expected_project_guid: Optional[str] = None,
+    expected_project_path: Optional[str] = None,
+    app_factory=Premiere,
+) -> dict[str, Any]:
+    """Place clips and caption markers from a validated sidecar with source checks."""
+    expected_guid, expected_path = _parse_expected_project(
+        expected_project_guid, expected_project_path
+    )
+    clean_rate = _workflow_frame_rate(frame_rate)
+    sidecar_file = _manifest_path(sidecar_path, "sidecar_path")
+    try:
+        sidecar = workflow.load_sidecar(sidecar_file, "sidecar_path")
+    except workflow.WorkflowValidationError as error:
+        raise _workflow_error(error) from error
+    app = _app(app_factory)
+    project, assets, _ids = _index_manifest_items(app, manifest_path, expected_guid, expected_path)
+    try:
+        entries = workflow.validate_timeline_sidecar(sidecar, clean_rate)
+    except workflow.WorkflowValidationError as error:
+        raise _workflow_error(error) from error
+    target = _sequence(project, sequence)
+
+    # Validate every reference, hash, and track collision before the first write.
+    for entry in entries:
+        asset = assets.get(entry["asset_id"])
+        if asset is None:
+            raise PremiereOperationError(f"sidecar references unknown asset: {entry['asset_id']}")
+        if entry["expected_sha256"] is not None and asset["sha256"] != entry["expected_sha256"]:
+            raise PremiereOperationError(
+                f"sidecar source identity mismatch for asset {entry['asset_id']}"
+            )
+        entry["asset"] = asset
+    clips = sorted(
+        (entry for entry in entries if entry["kind"] == "clip"),
+        key=lambda item: (item["start_seconds"], item["entry_id"]),
+    )
+    video_occupied: dict[int, float] = {}
+    audio_occupied: dict[int, float] = {}
+    for clip in clips:
+        duration = clip["duration_seconds"]
+        end = clip["start_seconds"] + duration
+        for track_kind, index, occupied in (
+            ("video_track", clip["video_track"], video_occupied),
+            ("audio_track", clip["audio_track"], audio_occupied),
+        ):
+            if clip["start_seconds"] < occupied.get(index, 0.0) - 1e-6:
+                raise PremiereOperationError(
+                    f"overlapping sidecar clips on {track_kind} {index}: {clip['entry_id']}"
+                )
+            occupied[index] = end
+
+    ordered = sorted(entries, key=lambda item: (item["start_seconds"], item["entry_id"]))
+    placed = []
+    for entry in ordered:
+        asset = entry["asset"]
+        if entry["kind"] == "clip":
+            result = target.insert_project_item(
+                asset["item"],
+                time=entry["start_seconds"],
+                video_track=entry["video_track"],
+                audio_track=entry["audio_track"],
+                command_name="DCC-MCP place sidecar clip",
+            )
+            placed.append(
+                {
+                    "entry_id": entry["entry_id"],
+                    "kind": "clip",
+                    "asset_id": entry["asset_id"],
+                    "sha256": asset["sha256"],
+                    "start_timecode": entry["start_timecode"],
+                    "start_seconds": entry["start_seconds"],
+                    "video_track": entry["video_track"],
+                    "audio_track": entry["audio_track"],
+                    "host_result": _json_value(result),
+                }
+            )
+        else:
+            marker = target.create_marker(
+                entry["text"],
+                start=entry["start_seconds"],
+                comments=entry["text"],
+                duration=entry["duration_seconds"],
+                marker_type="Caption",
+                command_name="DCC-MCP place sidecar caption",
+            )
+            placed.append(
+                {
+                    "entry_id": entry["entry_id"],
+                    "kind": "caption",
+                    "asset_id": entry["asset_id"],
+                    "sha256": asset["sha256"],
+                    "start_timecode": entry["start_timecode"],
+                    "start_seconds": entry["start_seconds"],
+                    "duration_seconds": entry["duration_seconds"],
+                    "marker": _marker_data(marker),
+                }
+            )
+    return {
+        "sequence": _sequence_data(target),
+        "frame_rate": clean_rate,
+        "placed": placed,
+        "clip_count": sum(item["kind"] == "clip" for item in placed),
+        "caption_count": sum(item["kind"] == "caption" for item in placed),
+    }
+
+
+def verify_export(
+    *,
+    output_path: str,
+    expected_duration_seconds: float,
+    tolerance_seconds: float = 0.1,
+    allow_missing_audio: bool = False,
+    probe_command: Optional[list[str]] = None,
+) -> dict[str, Any]:
+    """Probe a rendered file and verify existence, duration, and video stream."""
+    expected = _number(expected_duration_seconds, "expected_duration_seconds", 0.000001)
+    tolerance = _number(tolerance_seconds, "tolerance_seconds", 0.0)
+    if not isinstance(allow_missing_audio, bool):
+        raise PremiereOperationError("allow_missing_audio must be a boolean")
+    target = _allowed_path(
+        output_path,
+        variable="DCC_MCP_PREMIERE_ALLOWED_OUTPUT_ROOTS",
+        field="output_path",
+        must_exist=True,
+    )
+    evidence = _file_evidence(target)
+    probe = workflow.probe_render(target, probe_command=probe_command)
+    if not probe.get("available"):
+        raise PremiereOperationError(
+            "rendered file duration could not be probed: " + str(probe.get("reason"))
+        )
+    duration = probe.get("duration_seconds")
+    if duration is None or abs(float(duration) - expected) > tolerance:
+        raise PremiereOperationError(
+            f"rendered duration {duration} does not match expected {expected} +/- {tolerance} seconds"
+        )
+    if not probe.get("video_stream"):
+        raise PremiereOperationError("rendered file contains no video stream")
+    if not allow_missing_audio and not probe.get("audio_stream"):
+        raise PremiereOperationError(
+            "rendered file contains no audio stream; set allow_missing_audio=true to accept video-only output"
+        )
+    return {
+        "file": evidence,
+        "probe": probe,
+        "expected_duration_seconds": expected,
+        "tolerance_seconds": tolerance,
+        "duration_verified": True,
+        "audio_verified": bool(probe.get("audio_stream")),
+    }
+
+
+def prepare_ae_handoff(
+    *,
+    handoff_path: str,
+    output_path: str,
+    expected_project_guid: Optional[str] = None,
+    expected_project_path: Optional[str] = None,
+    app_factory=Premiere,
+) -> dict[str, Any]:
+    """Emit a provenance-bound After Effects handoff bundle for title/chapter graphics.
+
+    This adapter does not drive After Effects directly. It verifies the exported
+    project and source assets and writes a typed contract that an AE adapter can
+    consume, including explicit return-to-Premiere linkage for each deliverable.
+    """
+    expected_guid, expected_path = _parse_expected_project(
+        expected_project_guid, expected_project_path
+    )
+    handoff_file = _manifest_path(handoff_path, "handoff_path")
+    try:
+        contract = workflow.validate_handoff(workflow.load_sidecar(handoff_file, "handoff_path"))
+    except workflow.WorkflowValidationError as error:
+        raise _workflow_error(error) from error
+    target = _prepare_output(
+        output_path,
+        extensions={".json"},
+        overwrite=False,
+        create_parents=False,
+    )
+    project = _guarded_project(_app(app_factory), expected_guid, expected_path)
+    project_path = _comparable_path(str(project.path or ""))
+    if not project_path or project_path != _comparable_path(contract["project"]["path"]):
+        raise PremiereOperationError("handoff project does not match the active Premiere project")
+    try:
+        project_digest = _sha256(Path(project.path))
+    except OSError as error:
+        raise PremiereOperationError(
+            f"handoff project cannot be read from disk: {error}"
+        ) from error
+    if contract["project"]["sha256"] != project_digest:
+        raise PremiereOperationError(
+            "handoff project SHA-256 does not match the active project on disk"
+        )
+    active_sequence = project.active_sequence
+    if active_sequence is None or str(active_sequence.name) != contract["sequence"]["name"]:
+        raise PremiereOperationError("handoff sequence does not match the active Premiere sequence")
+    if contract["sequence"]["frame_rate"] <= 0:
+        raise PremiereOperationError("handoff sequence frame_rate must be positive")
+
+    checked_assets = []
+    for asset in contract["assets"]:
+        path = _allowed_path(
+            asset["source_path"],
+            variable="DCC_MCP_PREMIERE_ALLOWED_INPUT_ROOTS",
+            field="handoff asset source_path",
+            must_exist=True,
+        )
+        try:
+            digest = _sha256(path)
+        except OSError as error:
+            raise PremiereOperationError(
+                f"handoff asset {asset['asset_id']} cannot be read from disk: {error}"
+            ) from error
+        if digest != asset["sha256"]:
+            raise PremiereOperationError(
+                f"handoff asset {asset['asset_id']} SHA-256 does not match the file on disk"
+            )
+        checked_assets.append({**asset, "source_path": str(path), "sha256": digest})
+
+    bundle = {
+        "handoff_contract": workflow.HANDOFF_CONTRACT_VERSION,
+        "direction": "premiere_to_after_effects",
+        "status": "ready_for_after_effects",
+        "return_to_premiere": {
+            "project_path": str(project.path),
+            "project_guid": project.guid,
+            "sequence_name": str(active_sequence.name),
+            "sequence_id": _json_value(active_sequence.id),
+        },
+        "project": {
+            "path": str(project.path),
+            "sha256": contract["project"]["sha256"],
+        },
+        "sequence": contract["sequence"],
+        "assets": checked_assets,
+        "deliverables": contract["deliverables"],
+    }
+    target.write_text(json.dumps(bundle, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    return {
+        "handoff": bundle,
+        "file": _file_evidence(target),
+        "prepared": True,
+        "after_effects_execution": "deferred_to_ae_adapter",
+    }
