@@ -184,8 +184,11 @@ Media originals are never moved; each asset is identified by `asset_id`,
 supported and `relink: true` is refused. The sidecar declares
 `sidecar_version: "1"`, `frame_rate`, and `entries` with `entry_id`,
 `asset_id`, `start_timecode` (`HH:MM:SS:FF` or `MM:SS:FF`), and either
-`kind: "clip"` with track indices or `kind: "caption"` with duration and text.
-Captions are written as `Caption` markers on the target sequence.
+`kind: "clip"` with declared `duration_seconds` and track indices or
+`kind: "caption"` with duration and text. Clip durations come from the sidecar
+because the typed `adobepy` project-item facade does not expose a duration
+property; overlapping clips on the same video or audio track are rejected
+before editing. Captions are written as `Caption` markers on the target sequence.
 
 `create_configured_sequence` applies width, height, frame rate, and audio
 channel settings through the typed DOM settings API and reports
@@ -232,13 +235,12 @@ typed call. It imports media, authors and inspects a sequence, adds a marker,
 saves a verified project copy, exports a verified frame, and prints hashes.
 Set `DCC_MCP_PREMIERE_SMOKE_EPR` to an allowlisted `.epr` file to include an AME
 queue test. For the manifest-driven workflow, provide
-`DCC_MCP_PREMIERE_SMOKE_MANIFEST`, `DCC_MCP_PREMIERE_SMOKE_SIDECAR`, and
-`DCC_MCP_PREMIERE_SMOKE_HANDOFF` to exercise `import_media_manifest`,
-`create_configured_sequence`, `build_timeline_from_sidecar`,
-`verify_export` (set `DCC_MCP_PREMIERE_SMOKE_RENDER` and
-`DCC_MCP_PREMIERE_SMOKE_RENDER_DURATION` together), and `prepare_ae_handoff`
-in the same disposable project (generated dynamically from the active project
-and sequence, so no pre-generated handoff file is needed).
+`DCC_MCP_PREMIERE_SMOKE_MANIFEST` and `DCC_MCP_PREMIERE_SMOKE_SIDECAR` to
+exercise `import_media_manifest`, `create_configured_sequence`,
+`build_timeline_from_sidecar`, `verify_export` (set
+`DCC_MCP_PREMIERE_SMOKE_RENDER` and `DCC_MCP_PREMIERE_SMOKE_RENDER_DURATION`
+together), and `prepare_ae_handoff` in the same disposable project (the handoff
+request is generated dynamically from the active project and sequence).
 
 ## Development
 

@@ -164,6 +164,11 @@ def main() -> None:
             )
         )
         summary["workflow_settings"] = workflow_sequence["settings"]
+        if not workflow_sequence["settings"].get("applied"):
+            raise RuntimeError(
+                "create_configured_sequence did not apply declared settings: "
+                + str(workflow_sequence["settings"].get("reason"))
+            )
         summary["workflow_clips"] = timeline["clip_count"]
         summary["workflow_captions"] = timeline["caption_count"]
         summary["typed_tools_exercised"] += 3
@@ -189,12 +194,21 @@ def main() -> None:
 
         import hashlib
 
+        def sha256_file(target):
+            digest = hashlib.sha256()
+            with target.open("rb") as stream:
+                for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                    digest.update(chunk)
+            return digest.hexdigest().upper()
+
         manifest_items = json.loads(manifest.read_text(encoding="utf-8"))["media"]
         asset_entry = manifest_items[0]
         asset_path = Path(asset_entry["source_path"])
-        asset_sha = hashlib.sha256(asset_path.read_bytes()).hexdigest().upper()
-        saved_project = payload(call("save_project_as", {"path": str(project_path)}))
-        project_sha = hashlib.sha256(project_path.read_bytes()).hexdigest().upper()
+        asset_sha = sha256_file(asset_path)
+        saved_project = payload(
+            call("save_project_as", {"path": str(project_path), "overwrite": True})
+        )
+        project_sha = saved_project["file"]["sha256"]
         handoff_dict = {
             "handoff_version": "1",
             "project": {"path": saved_project["project"]["path"], "sha256": project_sha},

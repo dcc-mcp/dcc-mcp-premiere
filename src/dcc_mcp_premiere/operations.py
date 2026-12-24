@@ -1532,9 +1532,7 @@ def _workflow_frame_rate(value: Any) -> float:
     return rate
 
 
-def _read_sequence_settings(
-    settings: Any, dom_object_type: Any, *, track: Any
-) -> Optional[dict[str, Any]]:
+def _read_sequence_settings(settings: Any) -> dict[str, Any]:
     """Read back declared settings through the UXP SequenceSettings getters."""
     values: dict[str, Any] = {}
     for method, field in (
@@ -1543,10 +1541,7 @@ def _read_sequence_settings(
         ("getVideoFrameRate", "frame_rate"),
         ("getAudioChannelCount", "audio_channels"),
     ):
-        getter = track(settings.get(method))
-        if not isinstance(getter, dom_object_type):
-            return None
-        values[field] = getter.call()
+        values[field] = settings.call(method)
     return values
 
 
@@ -1611,24 +1606,17 @@ def _set_sequence_settings(
         if not is_dom(dom_sequence):
             return {"applied": False, "reason": "dom_sequence_unavailable"}
         app_root = track(dom.root("app"))
-        execute = track(app_root.get("executeCommand"))
         settings = track(dom_sequence.call("getSettings"))
-        if not is_dom(settings) or not is_dom(execute):
+        if not is_dom(settings) or not is_dom(app_root.get("executeCommand")):
             return {"applied": False, "reason": "dom_sequence_settings_unavailable"}
-        setters = {}
-        getters = {}
-        for setter_name, getter_name in (
-            ("setVideoFrameWidth", "getVideoFrameWidth"),
-            ("setVideoFrameHeight", "getVideoFrameHeight"),
-            ("setVideoFrameRate", "getVideoFrameRate"),
-            ("setAudioChannelCount", "getAudioChannelCount"),
+        for getter_name in (
+            "getVideoFrameWidth",
+            "getVideoFrameHeight",
+            "getVideoFrameRate",
+            "getAudioChannelCount",
         ):
-            setter = track(settings.get(setter_name))
-            getter = track(settings.get(getter_name))
-            if not is_dom(setter) or not is_dom(getter):
+            if not is_dom(settings.get(getter_name)):
                 return unsupported
-            setters[setter_name] = setter
-            getters[getter_name] = getter
         # Mutate settings first, then create the action from the updated object.
         for setter_name, value in (
             ("setVideoFrameWidth", width),
@@ -1636,17 +1624,17 @@ def _set_sequence_settings(
             ("setVideoFrameRate", frame_rate),
             ("setAudioChannelCount", channels),
         ):
-            setters[setter_name].call(value, mutating=True)
+            settings.call(setter_name, value, mutating=True)
         action = track(dom_sequence.call("createSetSettingsAction", settings))
         if not is_dom(action):
             return unsupported
-        result = execute.call(action, mutating=True)
+        result = app_root.call("executeCommand", action, mutating=True)
         if result is False:
             return {"applied": False, "reason": "sequence_settings_command_rejected"}
         refreshed = track(dom_sequence.call("getSettings"))
         if not is_dom(refreshed):
             return {"applied": False, "reason": "sequence_settings_readback_unavailable"}
-        readback = _read_sequence_settings(refreshed, DomObject, track=track)
+        readback = _read_sequence_settings(refreshed)
         if readback is None:
             return {"applied": False, "reason": "sequence_settings_readback_unavailable"}
         expected = {
@@ -1919,7 +1907,6 @@ def _index_manifest_items(
             "path": path,
             "name": item.name,
             "sha256": digest,
-            "duration_seconds": float(getattr(item, "duration", 0.0) or 0.0),
             "item": item,
         }
         ids[entry["asset_id"]] = str(item.id)
@@ -1968,15 +1955,20 @@ def build_timeline_from_sidecar(
         (entry for entry in entries if entry["kind"] == "clip"),
         key=lambda item: (item["start_seconds"], item["entry_id"]),
     )
-    occupied: dict[tuple[int, int], float] = {}
+    video_occupied: dict[int, float] = {}
+    audio_occupied: dict[int, float] = {}
     for clip in clips:
-        key = (clip["video_track"], clip["audio_track"])
-        end = clip["start_seconds"] + clip["asset"]["duration_seconds"]
-        if clip["start_seconds"] < occupied.get(key, 0.0):
-            raise PremiereOperationError(
-                f"overlapping sidecar clips on track pair {key}: {clip['entry_id']}"
-            )
-        occupied[key] = end
+        duration = clip["duration_seconds"]
+        end = clip["start_seconds"] + duration
+        for track_kind, index, occupied in (
+            ("video_track", clip["video_track"], video_occupied),
+            ("audio_track", clip["audio_track"], audio_occupied),
+        ):
+            if clip["start_seconds"] <= occupied.get(index, -1.0):
+                raise PremiereOperationError(
+                    f"overlapping sidecar clips on {track_kind} {index}: {clip['entry_id']}"
+                )
+            occupied[index] = end
 
     ordered = sorted(entries, key=lambda item: (item["start_seconds"], item["entry_id"]))
     placed = []

@@ -181,6 +181,9 @@ def validate_timeline_sidecar(data: dict[str, Any], frame_rate: float) -> list[d
                     "start_seconds": timecode_to_seconds(
                         entry.get("start_timecode"), frame_rate, f"{prefix}.start_timecode"
                     ),
+                    "duration_seconds": _require_number(
+                        entry.get("duration_seconds"), f"{prefix}.duration_seconds", 0.000001
+                    ),
                     "video_track": video_track,
                     "audio_track": audio_track,
                 }

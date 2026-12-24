@@ -172,6 +172,7 @@ def test_sidecar_places_clips_and_captions_with_timecode_and_source_checks(workf
                     "asset_id": "shot-1",
                     "expected_sha256": env["digest"],
                     "start_timecode": "00:00:02:12",
+                    "duration_seconds": 1.0,
                     "video_track": 1,
                     "audio_track": 2,
                 },
@@ -224,6 +225,7 @@ def test_sidecar_places_clips_and_captions_with_timecode_and_source_checks(workf
                     "kind": "clip",
                     "asset_id": "shot-1",
                     "start_timecode": "00:00:00:24",
+                    "duration_seconds": 1.0,
                 }
             ]
         ),
@@ -245,6 +247,7 @@ def test_sidecar_places_clips_and_captions_with_timecode_and_source_checks(workf
                     "asset_id": "shot-1",
                     "expected_sha256": "F" * 64,
                     "start_timecode": "00:00:00:00",
+                    "duration_seconds": 1.0,
                 }
             ]
         ),
@@ -450,17 +453,10 @@ def test_configured_sequence_dom_path_checks_guid_methods_and_applies_transactio
             calls.append(("get", self.name, member))
             return self.get_map.get(member)
 
-        def call(self, *args, **kwargs):
-            method = args[0] if args and isinstance(args[0], str) else None
-            call_args = args[1:] if method is not None else args
-            calls.append(("call", self.name, method, call_args, kwargs))
-            value = self.call_map.get("")
-            if value is not None:
-                return value(*args, **kwargs) if callable(value) else value
-            if method is not None:
-                value = self.call_map.get(method)
-                return value(*call_args, **kwargs) if callable(value) else value
-            return None
+        def call(self, member, *args, **kwargs):
+            calls.append(("call", self.name, member, args, kwargs))
+            value = self.call_map.get(member)
+            return value(*args, **kwargs) if callable(value) else value
 
     state = {"width": 1920, "height": 1080, "frame_rate": 24.0, "audio_channels": 2}
 
@@ -480,48 +476,43 @@ def test_configured_sequence_dom_path_checks_guid_methods_and_applies_transactio
     settings = FakeDomObject(
         "settings",
         get_map={
-            "setVideoFrameWidth": FakeDomObject(
-                "setVideoFrameWidth", call_map={"": setter_for("width")}
-            ),
-            "setVideoFrameHeight": FakeDomObject(
-                "setVideoFrameHeight", call_map={"": setter_for("height")}
-            ),
-            "setVideoFrameRate": FakeDomObject(
-                "setVideoFrameRate", call_map={"": setter_for("frame_rate")}
-            ),
-            "setAudioChannelCount": FakeDomObject(
-                "setAudioChannelCount", call_map={"": setter_for("audio_channels")}
-            ),
-            "getVideoFrameWidth": FakeDomObject(
-                "getVideoFrameWidth", call_map={"": getter_for("width")}
-            ),
-            "getVideoFrameHeight": FakeDomObject(
-                "getVideoFrameHeight", call_map={"": getter_for("height")}
-            ),
-            "getVideoFrameRate": FakeDomObject(
-                "getVideoFrameRate", call_map={"": getter_for("frame_rate")}
-            ),
-            "getAudioChannelCount": FakeDomObject(
-                "getAudioChannelCount", call_map={"": getter_for("audio_channels")}
-            ),
+            "setVideoFrameWidth": FakeDomObject("setVideoFrameWidth"),
+            "setVideoFrameHeight": FakeDomObject("setVideoFrameHeight"),
+            "setVideoFrameRate": FakeDomObject("setVideoFrameRate"),
+            "setAudioChannelCount": FakeDomObject("setAudioChannelCount"),
+            "getVideoFrameWidth": FakeDomObject("getVideoFrameWidth"),
+            "getVideoFrameHeight": FakeDomObject("getVideoFrameHeight"),
+            "getVideoFrameRate": FakeDomObject("getVideoFrameRate"),
+            "getAudioChannelCount": FakeDomObject("getAudioChannelCount"),
+        },
+        call_map={
+            "setVideoFrameWidth": setter_for("width"),
+            "setVideoFrameHeight": setter_for("height"),
+            "setVideoFrameRate": setter_for("frame_rate"),
+            "setAudioChannelCount": setter_for("audio_channels"),
+            "getVideoFrameWidth": getter_for("width"),
+            "getVideoFrameHeight": getter_for("height"),
+            "getVideoFrameRate": getter_for("frame_rate"),
+            "getAudioChannelCount": getter_for("audio_channels"),
         },
     )
     action = FakeDomObject("action")
-    execute = FakeDomObject("execute", call_map={"": lambda *_a, **_kw: True})
     stale_state = {"width": 1280, "height": 1080, "frame_rate": 24.0, "audio_channels": 2}
-    readback_settings = FakeDomObject("stale-settings", get_map={})
-    for getter_name, field in (
-        ("getVideoFrameWidth", "width"),
-        ("getVideoFrameHeight", "height"),
-        ("getVideoFrameRate", "frame_rate"),
-        ("getAudioChannelCount", "audio_channels"),
-    ):
-        readback_settings.get_map[getter_name] = FakeDomObject(
-            getter_name, call_map={"": lambda _field=field: stale_state[_field]}
-        )
-        readback_settings.get_map["set" + getter_name[3:]] = FakeDomObject(
-            "set" + getter_name[3:], call_map={"": lambda *_a, **_kw: True}
-        )
+    readback_settings = FakeDomObject(
+        "stale-settings",
+        get_map={
+            "getVideoFrameWidth": FakeDomObject("getVideoFrameWidth"),
+            "getVideoFrameHeight": FakeDomObject("getVideoFrameHeight"),
+            "getVideoFrameRate": FakeDomObject("getVideoFrameRate"),
+            "getAudioChannelCount": FakeDomObject("getAudioChannelCount"),
+        },
+        call_map={
+            "getVideoFrameWidth": lambda: stale_state["width"],
+            "getVideoFrameHeight": lambda: stale_state["height"],
+            "getVideoFrameRate": lambda: stale_state["frame_rate"],
+            "getAudioChannelCount": lambda: stale_state["audio_channels"],
+        },
+    )
     readback_enabled = {"value": False}
     dom_sequence = FakeDomObject(
         "sequence",
@@ -538,15 +529,16 @@ def test_configured_sequence_dom_path_checks_guid_methods_and_applies_transactio
     )
     sequence_class = FakeDomObject("Sequence", call_map={"fromId": lambda _id: dom_sequence})
     module = FakeDomObject("module", get_map={"Project": project_class, "Sequence": sequence_class})
+    app_root = FakeDomObject(
+        "app",
+        get_map={"executeCommand": FakeDomObject("executeCommand")},
+        call_map={"executeCommand": lambda _action, **_kw: True},
+    )
 
     class FakeDom:
         def root(self, name):
             calls.append(("root", name))
-            return (
-                module
-                if name == "module"
-                else FakeDomObject("app", get_map={"executeCommand": execute})
-            )
+            return module if name == "module" else app_root
 
         def release(self, reference):
             reference.released = True
@@ -577,24 +569,17 @@ def test_configured_sequence_dom_path_checks_guid_methods_and_applies_transactio
         "audio_channels": 6,
     }
     assert ("dom", "set") in required
-    assert ("get", "settings", "setVideoFrameWidth") in calls
-    setter_call = ("call", "setVideoFrameRate", None, (23.976,), {"mutating": True})
+    assert ("get", "settings", "getVideoFrameWidth") in calls
+    setter_call = ("call", "settings", "setVideoFrameRate", (23.976,), {"mutating": True})
     assert setter_call in calls
-    action_indices = [
-        index
-        for index, entry in enumerate(calls)
-        if entry[:3] == ("call", "sequence", "createSetSettingsAction")
-    ]
-    execute_indices = [
-        index for index, entry in enumerate(calls) if entry[:3] == ("call", "execute", None)
-    ]
-    assert len(action_indices) == 1 and len(execute_indices) == 1
-    assert calls.index(setter_call) < action_indices[0] < execute_indices[0]
-    assert any(entry[:3] == ("call", "getVideoFrameWidth", None) for entry in calls)
+    action_call = ("call", "sequence", "createSetSettingsAction", (settings,), {})
+    execute_call = ("call", "app", "executeCommand", (action,), {"mutating": True})
+    assert action_call in calls and execute_call in calls
+    assert calls.index(setter_call) < calls.index(action_call) < calls.index(execute_call)
+    assert ("call", "settings", "getVideoFrameWidth", (), {}) in calls
     assert settings.released is True
 
     # A readback mismatch must not be reported as applied.
-    state["width"] = 1920
     readback_enabled["value"] = True
     mismatched_readback = operations.create_configured_sequence(
         name="MismatchReadback",
@@ -609,6 +594,7 @@ def test_configured_sequence_dom_path_checks_guid_methods_and_applies_transactio
 
     # A project switch between acquisition and the DOM write must refuse the write.
     calls.clear()
+    readback_enabled["value"] = False
     project_class.call_map["getActiveProject"] = lambda: FakeDomObject(
         "project", get_map={"guid": "OTHER-GUID"}
     )
@@ -740,12 +726,14 @@ def test_sidecar_preflights_all_entries_before_writing_and_rejects_overlaps(work
                     "kind": "clip",
                     "asset_id": "shot-1",
                     "start_timecode": "00:00:00:00",
+                    "duration_seconds": 1.0,
                 },
                 {
                     "entry_id": "second",
                     "kind": "clip",
                     "asset_id": "unknown-asset",
                     "start_timecode": "00:00:01:00",
+                    "duration_seconds": 1.0,
                 },
             ]
         ),
@@ -768,12 +756,14 @@ def test_sidecar_preflights_all_entries_before_writing_and_rejects_overlaps(work
                     "kind": "clip",
                     "asset_id": "shot-1",
                     "start_timecode": "00:00:00:00",
+                    "duration_seconds": 1.0,
                 },
                 {
                     "entry_id": "second",
                     "kind": "clip",
                     "asset_id": "shot-1",
                     "start_timecode": "00:00:00:12",
+                    "duration_seconds": 1.0,
                 },
             ]
         ),
@@ -782,6 +772,80 @@ def test_sidecar_preflights_all_entries_before_writing_and_rejects_overlaps(work
         operations.build_timeline_from_sidecar(
             manifest_path=str(manifest),
             sidecar_path=str(overlap),
+            frame_rate=24,
+            app_factory=env["factory"],
+        )
+    assert env["app"].project.active_sequence.edits == []
+
+
+def test_sidecar_clip_duration_is_required_and_single_track_conflicts_rejected(workflow_env):
+    env = workflow_env
+    manifest = _json(
+        env["tmp"] / "manifest.json",
+        _manifest(
+            [
+                {
+                    "asset_id": "shot-1",
+                    "source_path": str(env["media"]),
+                    "expected_sha256": env["digest"],
+                }
+            ]
+        ),
+    )
+    operations.import_media_manifest(manifest_path=str(manifest), app_factory=env["factory"])
+
+    missing_duration = _json(
+        env["tmp"] / "missing-duration.json",
+        _sidecar(
+            [
+                {
+                    "entry_id": "e1",
+                    "kind": "clip",
+                    "asset_id": "shot-1",
+                    "start_timecode": "00:00:00:00",
+                }
+            ]
+        ),
+    )
+    with pytest.raises(operations.PremiereOperationError, match="duration_seconds"):
+        operations.build_timeline_from_sidecar(
+            manifest_path=str(manifest),
+            sidecar_path=str(missing_duration),
+            frame_rate=24,
+            app_factory=env["factory"],
+        )
+
+    shared_video_track = _json(
+        env["tmp"] / "shared-video.json",
+        _sidecar(
+            [
+                {
+                    "entry_id": "e1",
+                    "kind": "clip",
+                    "asset_id": "shot-1",
+                    "start_timecode": "00:00:00:00",
+                    "duration_seconds": 2.0,
+                    "video_track": 0,
+                    "audio_track": 0,
+                },
+                {
+                    "entry_id": "e2",
+                    "kind": "clip",
+                    "asset_id": "shot-1",
+                    "start_timecode": "00:00:01:00",
+                    "duration_seconds": 2.0,
+                    "video_track": 0,
+                    "audio_track": 1,
+                },
+            ]
+        ),
+    )
+    with pytest.raises(
+        operations.PremiereOperationError, match="overlapping sidecar clips on video_track 0"
+    ):
+        operations.build_timeline_from_sidecar(
+            manifest_path=str(manifest),
+            sidecar_path=str(shared_video_track),
             frame_rate=24,
             app_factory=env["factory"],
         )
