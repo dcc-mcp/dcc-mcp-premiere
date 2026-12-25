@@ -1092,3 +1092,110 @@ def test_invalid_expected_project_guards_fail_before_connecting(guard_kwargs):
 
     with pytest.raises(operations.PremiereOperationError):
         operations.create_bin(name="b", app_factory=fail_if_called, **guard_kwargs)
+
+
+class _OpenOptions:
+    def __init__(self, missing=None):
+        self.missing = missing
+        self.setters = []
+        self.released = False
+
+    def construct(self, name):
+        assert name == "OpenProjectOptions"
+        if self.missing == name:
+            raise HostScriptError("unavailable")
+        return self
+
+    def call(self, name, value):
+        if self.missing == name:
+            raise HostScriptError("unavailable")
+        self.setters.append((name, value))
+
+    def release(self):
+        self.released = True
+
+
+@pytest.fixture
+def project_open(tmp_path, monkeypatch, facade):
+    app, factory = facade
+    path = tmp_path / "fixture.prproj"
+    path.touch()
+    monkeypatch.setenv("DCC_MCP_PREMIERE_ALLOWED_INPUT_ROOTS", str(tmp_path))
+    opened = FakeProject(app.project.root_item, FakeSequence(), path)
+    opened.guid = "new-guid"
+    item = opened.root_item.children[0]
+    item.is_offline = True
+    options = _OpenOptions()
+    app.dom = SimpleNamespace(root=lambda name: options if name == "module" else None)
+    calls = []
+
+    def do_open(value, **flags):
+        calls.append((value, flags))
+        app.project = opened
+        return opened
+
+    app.app = SimpleNamespace(open_project=do_open)
+    return app, factory, path, opened, options, calls
+
+
+def test_open_project_quietly_reports_actual_offline_items(project_open):
+    app, factory, path, opened, options, calls = project_open
+    app.project = None  # Opening without an expected current project is valid.
+    result = operations.open_project(path=str(path), app_factory=factory)
+    assert result["status"] == "opened" and result["project"]["guid"] == opened.guid
+    assert [e["project_item_id"] for e in result["offline_items"]] == ["item-1"]
+    assert not result["offline_items_truncated"]
+    assert calls == [
+        (
+            str(path),
+            {
+                "show_locate_file_dialog": False,
+                "show_warning_dialog": False,
+                "show_convert_project_dialog": False,
+                "add_to_mru_list": False,
+            },
+        )
+    ]
+    assert options.setters == [
+        (n, False)
+        for n in ("setShowLocateFileDialog", "setShowWarningDialog", "setShowConvertProjectDialog")
+    ]
+    assert options.released
+
+
+@pytest.mark.parametrize(
+    "missing",
+    [
+        "OpenProjectOptions",
+        "setShowLocateFileDialog",
+        "setShowWarningDialog",
+        "setShowConvertProjectDialog",
+    ],
+)
+def test_open_project_never_uses_dialog_fallback(project_open, missing):
+    _, factory, path, _, options, calls = project_open
+    options.missing = missing
+    with pytest.raises(operations.PremiereOperationError, match="not opened"):
+        operations.open_project(path=str(path), app_factory=factory)
+    assert not calls and options.released
+
+
+def test_open_project_refuses_invalid_path_and_stale_guard(project_open, monkeypatch):
+    _, factory, path, _, _, calls = project_open
+    for bad in (path.with_suffix(".mov"), path.with_name("missing.prproj")):
+        with pytest.raises(operations.PremiereOperationError):
+            operations.open_project(path=str(bad), app_factory=factory)
+    with pytest.raises(operations.PremiereOperationError, match="not the expected"):
+        operations.open_project(path=str(path), expected_project_guid="wrong", app_factory=factory)
+    monkeypatch.setenv("DCC_MCP_PREMIERE_ALLOWED_INPUT_ROOTS", str(path.parent / "unrelated"))
+    with pytest.raises(operations.PremiereOperationError, match="outside"):
+        operations.open_project(path=str(path), app_factory=factory)
+    assert not calls
+
+
+def test_open_project_never_enumerates_wrong_active_project(project_open):
+    app, factory, path, opened, _, _ = project_open
+    app.app.open_project = lambda *a, **kw: opened  # Host did not activate the requested project.
+    app.project.root_item = None
+    literal = operations.open_project(path=str(path), app_factory=factory)
+    assert literal["status"] == "unverified" and "offline_items" not in literal

@@ -11,6 +11,7 @@ import posixpath
 import re
 import time
 from collections import deque
+from contextlib import ExitStack
 from fractions import Fraction
 from pathlib import Path
 from typing import Any, Optional, Sequence
@@ -2312,3 +2313,96 @@ def prepare_ae_handoff(
         "prepared": True,
         "after_effects_execution": "deferred_to_ae_adapter",
     }
+
+
+def _same_project(project: Any, guid: str, path: str) -> bool:
+    return (
+        project is not None
+        and project.guid == guid
+        and isinstance(project.path, str)
+        and bool(project.path.strip())
+        and _comparable_path(project.path) == _comparable_path(path)
+    )
+
+
+def _scan_media(project: Any) -> tuple[list[Any], bool]:
+    root = project.root_item
+    if root is None:
+        return [], True
+    entries, truncated = _walk_items(root, MAX_SCAN_ITEMS)
+    truncated |= any(depth == 32 and item.is_bin and item.child_count for item, depth in entries)
+    return [item for item, _ in entries if item.is_clip and not item.is_sequence], truncated
+
+
+def open_project(
+    *,
+    path: str,
+    expected_project_guid: Optional[str] = None,
+    expected_project_path: Optional[str] = None,
+    app_factory=Premiere,
+) -> dict[str, Any]:
+    """Open a specific allowlisted project with the native locate/warning/convert dialogs hidden."""
+    target = str(
+        _allowed_path(
+            path,
+            variable="DCC_MCP_PREMIERE_ALLOWED_INPUT_ROOTS",
+            field="path",
+            must_exist=True,
+            extensions={".prproj"},
+        )
+    )
+    guards = _parse_expected_project(expected_project_guid, expected_project_path)
+    app = _app(app_factory)
+    # adobepy 0.17 falls back to Project.open(path) if the host lacks OpenProjectOptions.
+    # Verify all three native setters on a disposable options object before the real open.
+    try:
+        with ExitStack() as refs:
+            module = app.dom.root("module")
+            refs.callback(module.release)
+            options = module.construct("OpenProjectOptions")
+            refs.callback(options.release)
+            for setter in (
+                "setShowLocateFileDialog",
+                "setShowWarningDialog",
+                "setShowConvertProjectDialog",
+            ):
+                if options.call(setter, False) is False:
+                    raise PremiereOperationError(f"host refused {setter}")
+    except (AdobePythonError, AttributeError, PremiereOperationError) as error:
+        raise PremiereOperationError(
+            "Cannot suppress Premiere project dialogs; project not opened."
+        ) from error
+    if any(guards):
+        _guarded_project(app, *guards)
+    opened = app.app.open_project(
+        target,
+        show_locate_file_dialog=False,
+        show_warning_dialog=False,
+        show_convert_project_dialog=False,
+        add_to_mru_list=False,
+    )
+    # Opening may change the host even if readback fails. Never inspect a different project.
+    report = {"status": "unverified", "requested_path": target}
+    try:
+        guid = opened.guid if opened is not None else None
+        if not isinstance(guid, str) or not guid.strip() or not _same_project(opened, guid, target):
+            return {**report, "reason": "opened_project_identity_mismatch"}
+        active = app.project
+        if not _same_project(active, guid, target):
+            return {**report, "reason": "target_not_active"}
+        items, incomplete = _scan_media(active)
+        offline = [item for item in items if item.is_offline is True]
+        if not _same_project(app.project, guid, target):
+            return {**report, "reason": "active_project_changed"}
+        return {
+            "status": "opened",
+            "project": {"guid": guid, "path": active.path, "name": active.name},
+            "offline_items": [
+                {"project_item_id": item.id, "name": item.name, "media_path": item.media_path}
+                for item in offline[:MAX_LIST_RESULTS]
+            ],
+            "offline_items_truncated": len(offline) > MAX_LIST_RESULTS or incomplete,
+            "offline_state_unknown_count": sum(item.is_offline is None for item in items),
+        }
+    except AdobePythonError as error:
+        return {**report, "reason": f"open readback failed: {error}"}

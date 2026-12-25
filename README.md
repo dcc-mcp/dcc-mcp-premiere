@@ -151,6 +151,7 @@ Inspection:
 Project and timeline authoring:
 
 - `create_bin`
+- `open_project`
 - `import_media`
 - `import_media_manifest`
 - `create_sequence`
@@ -213,7 +214,7 @@ an After Effects adapter; this tool does not claim to run AE.
 
 The adapter resolves paths before calling Premiere and confines them to:
 
-- `DCC_MCP_PREMIERE_ALLOWED_INPUT_ROOTS` for imported media
+- `DCC_MCP_PREMIERE_ALLOWED_INPUT_ROOTS` for opened projects and imported media
 - `DCC_MCP_PREMIERE_ALLOWED_OUTPUT_ROOTS` for `.prproj` and exported media
 - `DCC_MCP_PREMIERE_ALLOWED_PRESET_ROOTS` for `.sqpreset` and `.epr` files
 

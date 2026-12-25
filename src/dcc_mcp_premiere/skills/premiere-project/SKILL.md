@@ -50,7 +50,11 @@ path for acquiring and generating a bridge.
 
 ## Recommended flow
 
-1. Call `get_status`, then `inspect_project`.
+1. Call `get_status`, then `inspect_project`. To switch projects, pass an existing
+   allowlisted `.prproj` to `open_project`. It refuses hosts without native
+   dialog suppression, verifies the opened and active identity, and reports
+   offline media without relinking or saving. Its optional guards refer to the
+   project active **before** the switch.
 2. Use `list_project_items` and `list_sequences` to resolve stable IDs.
    For a media clip, `get_media_frame_rate` reads Premiere's native footage
    interpretation frame rate by exact project item ID, preserving fractional
@@ -88,7 +92,7 @@ at call entry rather than concurrent manual project switches mid-call.
 
 ## Path policy
 
-Media imports must be inside `DCC_MCP_PREMIERE_ALLOWED_INPUT_ROOTS`. Project,
+Projects opened and media imported must be inside `DCC_MCP_PREMIERE_ALLOWED_INPUT_ROOTS`. Project,
 frame, and media exports must be inside
 `DCC_MCP_PREMIERE_ALLOWED_OUTPUT_ROOTS`. Sequence and AME presets must be
 inside `DCC_MCP_PREMIERE_ALLOWED_PRESET_ROOTS`. Each variable uses the platform
