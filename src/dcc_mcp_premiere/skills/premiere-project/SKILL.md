@@ -59,6 +59,18 @@ path for acquiring and generating a bridge.
 3. Use `create_bin`, `import_media`, or `create_sequence` as needed.
 4. Use `insert_project_item` for a ripple edit or
    `overwrite_project_item` only when replacing timeline content is intended.
+   For a source subrange, pass `source_in` and/or `source_out` in **source
+   media seconds**; either endpoint can be omitted. `scale_to_frame_size=true`
+   sets the source item's Scale to Frame Size. With any of these options, the
+   timeline placement (`time`, in seconds) snaps to the nearest **sequence**
+   frame. Source marks are forwarded unchanged, but Premiere may quantize the
+   endpoints at mixed frame rates.
+   The SDK uses two transactions: one undo reverts placement; the next restores
+   preparation, including scaling. Inspect `host_result` for actual commit and
+   mark-restoration details. `readback` compares observed target-track placement
+   and source marks before and after the edit, not the scale effect. An unchanged
+   target clip alone cannot confirm placement. If unconfirmed or the host reports a
+   partial failure, inspect the actual source range and timeline; do not retry blindly.
 5. Validate with `inspect_sequence` and `list_selected_clips`.
 6. Save with `save_project_as` for a new verified `.prproj`, or
    `save_project` when updating the active project is intentional.

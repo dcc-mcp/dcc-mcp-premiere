@@ -174,6 +174,11 @@ files, with per-file and aggregate byte limits. Track indices, marker text,
 frame dimensions, and output extensions are validated before invoking the host.
 AME export reports `queued=true`; completion must be verified separately.
 
+For a partial insert/overwrite, pass `source_in` / `source_out` in source
+seconds, optionally with `scale_to_frame_size`. These options snap placement
+to the sequence's frame grid and require **two undo steps** in Premiere.
+Check `host_result` and the independent placement `readback` before retrying.
+
 ### Timeline workflow and After Effects handoff
 
 `import_media_manifest`, `create_configured_sequence`, and

@@ -229,6 +229,9 @@ tools:
         project_item: {oneOf: [{type: string, minLength: 1, maxLength: 1024}, {type: integer}]}
         sequence: {oneOf: [{type: string, minLength: 1, maxLength: 512}, {type: integer}]}
         time: {type: number, minimum: 0, default: 0}
+        source_in: {type: number, minimum: 0, description: "Optional in point in source media seconds; not sequence time."}
+        source_out: {type: number, exclusiveMinimum: 0, description: "Optional out point in source media seconds; must exceed source_in."}
+        scale_to_frame_size: {type: boolean, default: false, description: "Apply Premiere's Scale to Frame Size to the source item."}
         video_track: {type: integer, minimum: 0, maximum: 127, default: 0}
         audio_track: {type: integer, minimum: 0, maximum: 127, default: 0}
         limit_shift: {type: boolean, default: false}
@@ -256,6 +259,9 @@ tools:
         project_item: {oneOf: [{type: string, minLength: 1, maxLength: 1024}, {type: integer}]}
         sequence: {oneOf: [{type: string, minLength: 1, maxLength: 512}, {type: integer}]}
         time: {type: number, minimum: 0, default: 0}
+        source_in: {type: number, minimum: 0, description: "Optional in point in source media seconds; not sequence time."}
+        source_out: {type: number, exclusiveMinimum: 0, description: "Optional out point in source media seconds; must exceed source_in."}
+        scale_to_frame_size: {type: boolean, default: false, description: "Apply Premiere's Scale to Frame Size to the source item."}
         video_track: {type: integer, minimum: 0, maximum: 127, default: 0}
         audio_track: {type: integer, minimum: 0, maximum: 127, default: 0}
         limit_shift: {type: boolean, default: false}

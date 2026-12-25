@@ -11,6 +11,7 @@ import posixpath
 import re
 import time
 from collections import deque
+from fractions import Fraction
 from pathlib import Path
 from typing import Any, Optional, Sequence
 
@@ -1243,6 +1244,114 @@ def create_sequence(
     return {"sequence": _sequence_data(created), "created": True}
 
 
+_TICKS_PER_SECOND = 254_016_000_000
+
+
+def _frame_ticks(timebase: Any) -> int:
+    """The bridge usually reports ticks/frame; also accept seconds/frame or fps."""
+    try:
+        value = Fraction(str(timebase))
+        if value >= 1_000_000 and value.denominator == 1:
+            return int(value)
+        if 0 < value <= 240:
+            ticks = round(_TICKS_PER_SECOND * (value if value < 1 else 1 / value))
+            if ticks > 0:
+                return ticks
+    except (ValueError, ZeroDivisionError):
+        pass
+    raise PremiereOperationError("Cannot align placement: unknown sequence timebase")
+
+
+def _read_ticks(value: Any) -> int:
+    if isinstance(value, dict):
+        if value.get("ticks") is not None:
+            return int(str(value["ticks"]))
+        value = value.get("seconds")
+    # A bare string is a tick count in the Premiere facade, not seconds.
+    if isinstance(value, str):
+        return int(value)
+    return round(Fraction(str(value)) * _TICKS_PER_SECOND)
+
+
+def _placement_candidates(sequence, item_id, tracks, start):
+    """Snapshot only this item's slots at the requested time, not the whole timeline."""
+    found = {}
+    for kind, index in tracks:
+        track = next((t for t in getattr(sequence, kind + "_tracks") if t.index == index), None)
+        if track is None:
+            continue
+        clips = track.clips
+        if len(clips) > MAX_CLIPS:
+            raise ValueError("target track exceeds the clip scan limit")
+        for clip in clips:
+            if clip.project_item_id != item_id:
+                continue
+            actual_start = _read_ticks(clip.start)
+            if abs(actual_start - start) > 1:
+                continue
+            if (kind, index) in found:
+                raise ValueError("ambiguous clips on the same target track")
+            found[kind, index] = (
+                actual_start,
+                _read_ticks(clip.end),
+                _read_ticks(clip.in_point),
+                _read_ticks(clip.out_point),
+            )
+    return found
+
+
+def _placement_readback(
+    result, before, sequence, item_id, tracks, start, frame, source_in, source_out
+):
+    observed = []
+    try:
+        if not isinstance(result, dict) or result.get("edited") is not True:
+            raise ValueError("host did not acknowledge the edit")
+        if isinstance(before, Exception):
+            raise ValueError(f"no pre-edit snapshot: {before}")
+        after = _placement_candidates(sequence, item_id, tracks, start)
+        ranges = []
+        for (kind, index), signature in after.items():
+            actual_start, end, actual_in, actual_out = signature
+            observed.append(
+                {
+                    "media_type": kind,
+                    "track_index": index,
+                    "start_ticks": str(actual_start),
+                    "end_ticks": str(end),
+                    "source_in_ticks": str(actual_in),
+                    "source_out_ticks": str(actual_out),
+                }
+            )
+            if signature == before.get((kind, index)):
+                continue  # An unchanged clip is not evidence for this edit.
+            if (
+                end <= actual_start
+                or actual_out <= actual_in
+                or abs((end - actual_start) - (actual_out - actual_in)) > frame
+            ):
+                raise ValueError("timeline and source spans disagree")
+            if any(
+                requested is not None and abs(_read_ticks(requested) - actual) > 1
+                for requested, actual in ((source_in, actual_in), (source_out, actual_out))
+            ):
+                raise ValueError("placed source marks differ from the requested range")
+            ranges.append((actual_in, actual_out))
+        if not ranges:
+            raise ValueError("no new or changed matching placement on the target tracks")
+        if (source_in is not None or source_out is not None) and len(ranges) == 2:
+            if any(abs(a - b) > frame for a, b in zip(*ranges)):
+                raise ValueError("audio and video source ranges disagree")
+    except Exception as exc:
+        # Reading tracks cannot undo the write. Keep the host response even if the session drops.
+        return {
+            "confirmed": False,
+            "clips": observed,
+            "warning": f"Placement not confirmed: {exc}. Inspect before retrying.",
+        }
+    return {"confirmed": True, "clips": observed}
+
+
 def _edit_project_item(
     *,
     mode: str,
@@ -1252,6 +1361,9 @@ def _edit_project_item(
     video_track: int = 0,
     audio_track: int = 0,
     limit_shift: bool = False,
+    source_in: Optional[float] = None,
+    source_out: Optional[float] = None,
+    scale_to_frame_size: bool = False,
     expected_project_guid: Optional[str] = None,
     expected_project_path: Optional[str] = None,
     app_factory=Premiere,
@@ -1261,38 +1373,75 @@ def _edit_project_item(
     )
     if not isinstance(limit_shift, bool):
         raise PremiereOperationError("limit_shift must be a boolean")
+    if not isinstance(scale_to_frame_size, bool):
+        raise PremiereOperationError("scale_to_frame_size must be a boolean")
+    if source_in is not None:
+        source_in = _number(source_in, "source_in")
+    if source_out is not None:
+        source_out = _number(source_out, "source_out")
+        if source_out <= (source_in or 0):
+            raise PremiereOperationError("source_out must be greater than source_in")
     project = _guarded_project(_app(app_factory), expected_guid, expected_path)
     target_sequence = _sequence(project, sequence)
     item = _project_item(project, project_item)
     seconds = _number(time, "time")
     video_index = _integer(video_track, "video_track", 0, MAX_TRACKS - 1)
     audio_index = _integer(audio_track, "audio_track", 0, MAX_TRACKS - 1)
+    with_options = source_in is not None or source_out is not None or scale_to_frame_size
+    options = {}
+    placement = seconds
+    if with_options:
+        if item.id is None:
+            raise PremiereOperationError("Cannot verify placement without a project item ID")
+        frame_ticks = _frame_ticks(target_sequence.timebase)
+        start_ticks = ((_read_ticks(seconds) + frame_ticks // 2) // frame_ticks) * frame_ticks
+        placement = {"ticks": str(start_ticks)}
+        tracks = (("video", video_index), ("audio", audio_index))
+        try:
+            before = _placement_candidates(target_sequence, item.id, tracks, start_ticks)
+        except Exception as exc:
+            before = exc  # Still allow the edit, but do not confirm an unreadable change.
+        options.update(
+            source_in=source_in, source_out=source_out, scale_to_frame_size=scale_to_frame_size
+        )
     if mode == "insert":
-        result = target_sequence.insert_project_item(
-            item,
-            time=seconds,
-            video_track=video_index,
-            audio_track=audio_index,
-            limit_shift=limit_shift,
-            command_name="DCC-MCP insert project item",
-        )
+        edit = target_sequence.insert_project_item
+        options["limit_shift"] = limit_shift
     else:
-        result = target_sequence.overwrite_project_item(
-            item,
-            time=seconds,
-            video_track=video_index,
-            audio_track=audio_index,
-            command_name="DCC-MCP overwrite project item",
-        )
-    return {
+        edit = target_sequence.overwrite_project_item
+    # Capture display metadata before editing: a failed read after a committed write must not mask it.
+    sequence_data, item_data = _sequence_data(target_sequence), _item_data(item)
+    result = edit(
+        item,
+        time=placement,
+        video_track=video_index,
+        audio_track=audio_index,
+        command_name=f"DCC-MCP {mode} project item",
+        **options,
+    )
+    response = {
         "mode": mode,
-        "sequence": _sequence_data(target_sequence),
-        "project_item": _item_data(item),
+        "sequence": sequence_data,
+        "project_item": item_data,
         "time": seconds,
         "video_track": video_index,
         "audio_track": audio_index,
         "host_result": _json_value(result),
     }
+    if with_options:
+        response["placement_ticks"] = str(start_ticks)
+        response["readback"] = _placement_readback(
+            result,
+            before,
+            target_sequence,
+            item.id,
+            tracks,
+            start_ticks,
+            frame_ticks,
+            source_in,
+            source_out,
+        )
+    return response
 
 
 def insert_project_item(**kwargs: Any) -> dict[str, Any]:
