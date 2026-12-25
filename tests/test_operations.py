@@ -233,6 +233,203 @@ def facade(tmp_path):
     return app, lambda: app
 
 
+@pytest.mark.parametrize(
+    ("mode", "timebase", "per_frame", "options"),
+    [
+        ("insert", "10584000000", 10584000000, {"source_in": 0, "source_out": 1.25}),
+        ("overwrite", "30000/1001", 8475667200, {"source_in": 0.5, "scale_to_frame_size": True}),
+        ("insert", 1 / 24, 10584000000, {"scale_to_frame_size": True}),
+        ("overwrite", 25, 10160640000, {"source_out": 1.25}),
+    ],
+)
+def test_edit_options_forward_to_sdk_and_verify_placement(
+    facade, monkeypatch, mode, timebase, per_frame, options
+):
+    app, factory = facade
+    seq = app.project.active_sequence
+    seq.timebase = timebase
+    calls = []
+    ticks_per_second = 254016000000
+    requested = 0.049
+
+    # 0.049 s is one frame at every tested rate, but at different exact ticks.
+    def edit(item, **kwargs):
+        calls.append(kwargs)
+        clip = FakeClip(item)
+        clip.start = {"ticks": str(per_frame)}
+        clip.in_point, clip.out_point = (
+            options.get("source_in", 0.0),
+            options.get("source_out", 1.5),
+        )
+        clip.end = {
+            "ticks": str(per_frame + round((clip.out_point - clip.in_point) * ticks_per_second))
+        }
+        seq.audio_tracks[0].clips.append(clip)
+        return {
+            "edited": True,
+            "transactionsCommitted": 2,
+            "marksRestored": "source_in" in options or "source_out" in options,
+        }
+
+    monkeypatch.setattr(seq, mode + "_project_item", edit)
+    result = getattr(operations, mode + "_project_item")(
+        project_item="item-1", time=requested, app_factory=factory, **options
+    )
+    assert len(calls) == 1 and calls[0]["time"] == {"ticks": str(per_frame)}
+    assert ("limit_shift" in calls[0]) == (mode == "insert")
+    assert all(calls[0][key] == value for key, value in options.items())
+    assert result["host_result"]["transactionsCommitted"] == 2
+    assert result["placement_ticks"] == str(per_frame)
+    assert result["readback"]["confirmed"] is True
+    assert result["readback"]["clips"][0]["media_type"] == "audio"
+
+
+@pytest.mark.parametrize(
+    "change", ["wrong_range", "missing", "duplicate", "wrong_item", "no_end", "different_span"]
+)
+def test_edit_does_not_confirm_an_unverified_range(facade, monkeypatch, change):
+    app, factory = facade
+    seq = app.project.active_sequence
+
+    def edit(item, **_):
+        clip = FakeClip(item)
+        clip.in_point, clip.out_point = (2, 3) if change == "wrong_range" else (1, 2)
+        if change == "no_end":
+            clip.end = None
+        if change == "different_span":
+            clip.end = 2
+        if change == "wrong_item":
+            clip.project_item_id = "other-item"
+        seq.video_tracks[0].clips = (
+            [] if change == "missing" else [clip] * (2 if change == "duplicate" else 1)
+        )
+        return {
+            "edited": True,
+            "transactionsCommitted": 2,
+            "marksRestored": True,
+            "sourceIn": 1,
+            "sourceOut": 2,
+        }
+
+    monkeypatch.setattr(seq, "overwrite_project_item", edit)
+    result = operations.overwrite_project_item(
+        project_item="item-1", source_in=1, source_out=2, app_factory=factory
+    )
+    assert result["host_result"]["edited"] is True
+    assert result["readback"]["confirmed"] is False
+    assert "Inspect" in result["readback"]["warning"]
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        {"source_in": -1},
+        {"source_out": float("nan")},
+        {"source_in": True},
+        {"source_in": 2, "source_out": 1},
+        {"source_in": 2, "source_out": 2},
+        {"scale_to_frame_size": 1},
+        {"source_out": 1, "expected_project_guid": "wrong"},
+    ],
+)
+def test_invalid_placement_options_never_write(facade, options):
+    app, factory = facade
+    with pytest.raises(operations.PremiereOperationError):
+        operations.insert_project_item(project_item="item-1", app_factory=factory, **options)
+    assert not app.project.active_sequence.edits
+
+
+def test_plain_edit_stays_compatible_without_sequence_timebase(facade):
+    app, factory = facade
+    seq = app.project.active_sequence
+    seq.timebase = None
+    with pytest.raises(operations.PremiereOperationError, match="timebase"):
+        operations.insert_project_item(project_item="item-1", source_in=0, app_factory=factory)
+    result = operations.insert_project_item(project_item="item-1", time=0.049, app_factory=factory)
+    assert len(seq.edits) == 1
+    assert seq.edits[0][2]["time"] == 0.049 and "source_in" not in seq.edits[0][2]
+    assert "readback" not in result
+
+
+@pytest.mark.parametrize(
+    ("case", "confirmed"),
+    [
+        ("unchanged_audio_only", False),
+        ("conflicting_new_av", False),
+        ("new_audio_only", True),
+        ("new_video_only", True),
+        ("matching_new_av", True),
+    ],
+)
+def test_only_changed_target_slots_can_confirm_a_range(facade, monkeypatch, case, confirmed):
+    app, factory = facade
+    seq = app.project.active_sequence
+    source = app.project.root_item.children[0]
+    if case == "unchanged_audio_only":
+        seq.audio_tracks[0].clips = [FakeClip(source)]
+
+    def edit(item, **_):
+        if case in ("matching_new_av", "conflicting_new_av", "new_video_only"):
+            seq.video_tracks[0].clips = [FakeClip(item)]
+        if case in ("matching_new_av", "conflicting_new_av", "new_audio_only"):
+            audio = FakeClip(item)
+            if case == "conflicting_new_av":
+                audio.out_point = audio.end = 3
+            seq.audio_tracks[0].clips = [audio]
+        return {"edited": True, "transactionsCommitted": 2}
+
+    monkeypatch.setattr(seq, "insert_project_item", edit)
+    result = operations.insert_project_item(project_item="item-1", source_in=0, app_factory=factory)
+    assert result["host_result"]["edited"] is True
+    assert result["readback"]["confirmed"] is confirmed
+
+
+@pytest.mark.parametrize("failure", ["before", "after", "no_ack"])
+def test_readback_failure_preserves_host_response(facade, monkeypatch, failure):
+    app, factory = facade
+    seq = app.project.active_sequence
+
+    class OfflineTrack:
+        index = 0
+
+        @property
+        def clips(self):
+            raise ConnectionError("readback disconnected")
+
+    if failure == "before":
+        seq.video_tracks = [OfflineTrack()]
+    host_result = {} if failure == "no_ack" else {"edited": True, "transactionsCommitted": 2}
+
+    def edit(_item, **_kwargs):
+        if failure == "after":
+            seq.video_tracks = [OfflineTrack()]
+        return host_result
+
+    monkeypatch.setattr(seq, "insert_project_item", edit)
+    result = operations.insert_project_item(project_item="item-1", source_in=0, app_factory=factory)
+    assert result["host_result"] == host_result
+    assert result["readback"]["confirmed"] is False
+    assert ("acknowledge" if failure == "no_ack" else "disconnected") in result["readback"][
+        "warning"
+    ]
+
+
+def test_partial_prep_failure_is_not_retried_or_relabelled(facade, monkeypatch):
+    app, factory = facade
+    calls = []
+
+    def failed(_item, **_kwargs):
+        calls.append(1)
+        raise HostScriptError("scaleToFrameSize was already committed in the first transaction")
+
+    monkeypatch.setattr(app.project.active_sequence, "insert_project_item", failed)
+    with pytest.raises(HostScriptError, match="already committed"):
+        operations.insert_project_item(
+            project_item="item-1", scale_to_frame_size=True, app_factory=factory
+        )
+    assert calls == [1]
+
+
 def test_read_operations_return_bounded_typed_data(facade):
     app, factory = facade
 
