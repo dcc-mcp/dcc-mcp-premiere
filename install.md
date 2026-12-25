@@ -85,9 +85,9 @@ attestation or claim licensed live Premiere validation.
 
 | Adapter | Core | Premiere Pro / UXP | Python | Platform |
 |---|---|---|---|---|
-| 0.10.0 <!-- x-release-please-version --> | >=0.22.2,!=0.22.5,<1.0.0 | >=25.6.0 / manifest v5 | >=3.9 | Windows x64 |
-| 0.10.0 <!-- x-release-please-version --> | >=0.22.2,!=0.22.5,<1.0.0 | >=25.6.0 / manifest v5 | >=3.9 | macOS, operator-provided adobepy CLI |
-| 0.10.0 <!-- x-release-please-version --> | >=0.22.2,!=0.22.5,<1.0.0 | unavailable | >=3.9 | Linux unsupported |
+| 0.10.1 <!-- x-release-please-version --> | >=0.22.2,!=0.22.5,<1.0.0 | >=25.6.0 / manifest v5 | >=3.9 | Windows x64 |
+| 0.10.1 <!-- x-release-please-version --> | >=0.22.2,!=0.22.5,<1.0.0 | >=25.6.0 / manifest v5 | >=3.9 | macOS, operator-provided adobepy CLI |
+| 0.10.1 <!-- x-release-please-version --> | >=0.22.2,!=0.22.5,<1.0.0 | unavailable | >=3.9 | Linux unsupported |
 
 The core floor is the lowest release that ships every symbol the adapter imports
 (`capture_bootstrap_errors` since 0.19.90, `deployment.validate_install_sop_report`
