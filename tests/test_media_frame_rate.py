@@ -1,6 +1,6 @@
 """Tests for bounded, native footage interpretation frame-rate reads.
 
-The doubles mirror pinned adobepy 0.12.0 structured DOM access: the ``module``
+The doubles mirror pinned adobepy 0.17.0 structured DOM access: the ``module``
 root exposes static classes (``Project``, ``FolderItem``, ``ClipProjectItem``),
 the active project comes from ``Project.getActiveProject()``, bins are reached
 with ``FolderItem.cast()`` / ``getItems()``, and footage is cast with the static

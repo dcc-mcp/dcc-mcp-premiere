@@ -90,9 +90,8 @@ Follow the [installation and lifecycle guide](https://github.com/dcc-mcp/dcc-mcp
 adapter and generated UXP bridge. Configure the same private `ADOBEPY_TOKEN`
 in the environment for the adapter and bridge; do not put it on a command line.
 
-The published 0.6.3 wheel and this source tree both declare `adobepy==0.12.0`
-and `dcc-mcp-core>=0.22.2,<1.0.0`. These package requirements take precedence
-over the older compatibility ranges in the bundled `premiere-project` Skill.
+This source tree declares `adobepy==0.17.0` and `dcc-mcp-core>=0.22.2,!=0.22.5,<1.0.0`.
+These match the compatibility declaration in the bundled `premiere-project` Skill.
 
 For development or an Internal deployment with an approved prebuilt UXP bridge,
 the shared CLI can link that bridge into the Adobe debug-plugin directory:

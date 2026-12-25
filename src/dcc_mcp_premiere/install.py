@@ -44,18 +44,19 @@ from .runtime import probe_premiere
 # MIN_CORE_VERSION is imported from `.core_compat`, which derives it from the
 # symbols this adapter imports rather than restating it here.
 MIN_PREMIERE_VERSION = "25.6.0"
-ADOBEPY_RUNTIME_VERSION = "0.12.0"
+ADOBEPY_RUNTIME_VERSION = "0.17.0"
 ADOBEPY_WINDOWS_URL = (
     "https://github.com/dcc-mcp/adobepy/releases/download/"
-    "adobepy-v0.12.0/adobepy-0.12.0-windows-x64.zip"
+    "adobepy-v0.17.0/adobepy-0.17.0-windows-x64.zip"
 )
-ADOBEPY_WINDOWS_SHA256 = "b7c4923b474f01447f6f05666a8bd48c0beb4e0b7409b2842e1b506d1f12b48a"
+ADOBEPY_WINDOWS_SHA256 = "0630b0d458a8273f5d9cc665d39dab2b375e9ddd3b9b843f20bbcb0f989cbedc"
 MAX_ARCHIVE_BYTES = 16 * 1024 * 1024
 MAX_ARCHIVE_FILES = 1_000
 MAX_EXTRACTED_BYTES = 128 * 1024 * 1024
 MAX_RECEIPT_FILES = 1_000
 RECEIPT_SCHEMA_VERSION = 1
 VERBS = {"install", "status", "verify", "uninstall", "upgrade"}
+_RUNTIME_DIRECTORY_NAME = re.compile(r"^adobepy-\d+(?:\.\d+)+-windows-x64$")
 
 
 class InstallFailure(ValueError):
@@ -104,6 +105,110 @@ def plugin_path(root: Optional[Path] = None) -> Path:
 
 def runtime_path(root: Optional[Path] = None) -> Path:
     return (root or _data_root()) / "runtime" / f"adobepy-{ADOBEPY_RUNTIME_VERSION}-windows-x64"
+
+
+def _is_link_or_junction(path: Path) -> bool:
+    """Return True if path is a symbolic link or Windows reparse point (junction)."""
+    try:
+        st = os.lstat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    except OSError:
+        return True
+    if stat.S_ISLNK(st.st_mode):
+        return True
+    reparse = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0)
+    return bool(os.name == "nt" and reparse and (getattr(st, "st_file_attributes", 0) & reparse))
+
+
+def _receipt_runtime_path(root: Path, receipt: dict[str, Any]) -> Optional[Path]:
+    """Return a receipted runtime only when it is a runtime directory of this install root."""
+    value = receipt.get("runtime_path")
+    if not isinstance(value, str) or not value:
+        return None
+    runtime_dir = root / "runtime"
+    candidate = Path(value)
+    if _is_link_or_junction(runtime_dir) or _is_link_or_junction(candidate):
+        return None
+    try:
+        expected_parent = runtime_dir.resolve()
+        resolved = candidate.resolve()
+    except (OSError, RuntimeError):
+        return None
+    if resolved.parent != expected_parent:
+        return None
+    if _RUNTIME_DIRECTORY_NAME.fullmatch(resolved.name) is None:
+        return None
+    if _is_link_or_junction(runtime_dir / resolved.name):
+        return None
+    return resolved
+
+
+def _runtime_files_match_receipt(files: Any, receipt: dict[str, Any]) -> bool:
+    return (
+        isinstance(files, list)
+        and files == receipt.get("runtime_files")
+        and _manifest_digest(files) == receipt.get("runtime_digest")
+    )
+
+
+def _runtime_receipt_matches(runtime: Path, receipt: dict[str, Any]) -> bool:
+    if not runtime.is_dir():
+        return False
+    try:
+        files = _file_manifest(runtime)
+    except (OSError, InstallFailure):
+        return False
+    return _runtime_files_match_receipt(files, receipt)
+
+
+def _runtime_directory_is_replaceable(files: Any, receipt: dict[str, Any]) -> bool:
+    """A receipted runtime is safe to replace when intact or only receipted files are missing."""
+    if _runtime_files_match_receipt(files, receipt):
+        return True
+    if not isinstance(files, list):
+        return False
+    expected = receipt.get("runtime_files")
+    if not isinstance(expected, list):
+        return False
+    if _manifest_digest(expected) != receipt.get("runtime_digest"):
+        return False
+    expected_by_path = {
+        entry.get("path"): entry
+        for entry in expected
+        if isinstance(entry, dict) and isinstance(entry.get("path"), str)
+    }
+    return all(expected_by_path.get(entry["path"]) == entry for entry in files)
+
+
+def _runtime_replacement_blocker(
+    root: Path, receipt: Optional[dict[str, Any]], snapshot: Any
+) -> Optional[str]:
+    if snapshot is None:
+        return None
+    if snapshot == "not-directory":
+        return "Refusing to replace a runtime path that is not a directory"
+    if snapshot == "unreadable":
+        return "Refusing to replace an unreadable runtime directory"
+    if receipt is None or not receipt.get("runtime_owned"):
+        return "Refusing to replace an unowned runtime directory"
+    owned_runtime = _receipt_runtime_path(root, receipt)
+    if owned_runtime is None or owned_runtime != runtime_path(root).resolve():
+        return "Refusing to replace an unexpected runtime directory"
+    if _runtime_directory_is_replaceable(snapshot, receipt):
+        return None
+    return "Refusing to replace a runtime directory whose files differ from the receipt"
+
+
+def _runtime_directory_snapshot(runtime: Path) -> Any:
+    if not runtime.exists():
+        return None
+    if not runtime.is_dir():
+        return "not-directory"
+    try:
+        return _file_manifest(runtime)
+    except (OSError, InstallFailure):
+        return "unreadable"
 
 
 def bootstrap_log_dir(root: Optional[Path] = None) -> Path:
@@ -386,23 +491,31 @@ def _installation_state(root: Path) -> str:
     if actual != receipt.get("plugin_digest"):
         return "repair"
     if receipt.get("runtime_owned"):
-        value = receipt.get("runtime_path")
-        if not isinstance(value, str) or Path(value).resolve() != runtime_path(root).resolve():
+        owned_runtime = _receipt_runtime_path(root, receipt)
+        if owned_runtime is None:
             return "partial"
-        try:
-            runtime_files = _file_manifest(runtime_path(root))
-        except (OSError, InstallFailure):
+        if not _runtime_receipt_matches(owned_runtime, receipt):
             return "repair"
-        if runtime_files != receipt.get("runtime_files"):
-            return "repair"
-        if _manifest_digest(runtime_files) != receipt.get("runtime_digest"):
-            return "repair"
+        if owned_runtime != runtime_path(root).resolve():
+            # A verified legacy runtime needs an upgrade, but an unowned directory
+            # already sitting at the new runtime path must not be replaced.
+            if runtime_path(root).exists():
+                return "partial"
+            return "upgrade"
+    elif runtime_path(root).exists():
+        return "partial"
     if receipt.get("adapter_version") != __version__:
         return "upgrade"
     return "current"
 
 
 def _download_runtime(archive: Path) -> None:
+    if os.name != "nt":
+        raise InstallFailure(
+            INSTALL_EXIT_PREFLIGHT,
+            "runtime",
+            "Automatic adobepy runtime download is only supported on Windows x64; configure DCC_MCP_PREMIERE_ADOBEPY",
+        )
     request = urllib.request.Request(
         ADOBEPY_WINDOWS_URL, headers={"User-Agent": "dcc-mcp-premiere-installer/1"}
     )
@@ -517,6 +630,7 @@ def _build_bridge(cli: Path, destination: Path) -> None:
         timeout=30,
         check=False,
         env=environment,
+        cwd=cli.parent,
     )
     if completed.returncode:
         reason = completed.stderr.strip().splitlines()
@@ -539,7 +653,14 @@ def _build_bridge(cli: Path, destination: Path) -> None:
         raise InstallFailure(
             INSTALL_EXIT_INSTALL, "bridge", "Staged UXP manifest is invalid"
         ) from exc
-    if manifest.get("host", {}).get("app") != "PR":
+    if not isinstance(manifest, dict):
+        raise InstallFailure(INSTALL_EXIT_INSTALL, "bridge", "Staged UXP manifest is invalid")
+    # AdobePy 0.15.x+ uses Adobe's current Premiere host id (premierepro);
+    # older bridge templates used PR. Accept both, but reject any other host.
+    host = manifest.get("host")
+    if not isinstance(host, dict):
+        host = {}
+    if host.get("app") not in ("PR", "premierepro"):
         raise InstallFailure(
             INSTALL_EXIT_INSTALL, "bridge", "Staged UXP manifest does not target Premiere"
         )
@@ -549,9 +670,7 @@ def _build_bridge(cli: Path, destination: Path) -> None:
             "bridge",
             "Staged UXP manifest must use Adobe manifest v5",
         )
-    if _version_tuple(str(manifest.get("host", {}).get("minVersion", ""))) < _version_tuple(
-        MIN_PREMIERE_VERSION
-    ):
+    if _version_tuple(str(host.get("minVersion", ""))) < _version_tuple(MIN_PREMIERE_VERSION):
         raise InstallFailure(
             INSTALL_EXIT_INSTALL, "bridge", "Staged UXP manifest has an unsafe host version floor"
         )
@@ -590,6 +709,42 @@ def _execute_install(report: dict[str, Any], timeout: float) -> tuple[dict[str, 
             return report, INSTALL_EXIT_VERIFY
         return report, INSTALL_EXIT_OK
 
+    previous_receipt = _read_receipt(root)
+    target_runtime = runtime_path(root)
+    target_runtime_snapshot = _runtime_directory_snapshot(target_runtime)
+    blocker = _runtime_replacement_blocker(root, previous_receipt, target_runtime_snapshot)
+    if blocker is not None:
+        raise InstallFailure(INSTALL_EXIT_PREFLIGHT, "partial", blocker)
+
+    previous_runtime_owned = False
+    retire_runtime: Optional[Path] = None
+    retire_runtime_snapshot: Any = None
+    if previous_receipt is not None and previous_receipt.get("runtime_owned"):
+        previous_runtime = _receipt_runtime_path(root, previous_receipt)
+        if previous_runtime is not None:
+            if previous_runtime == target_runtime.resolve():
+                owned_runtime_snapshot = target_runtime_snapshot
+            else:
+                owned_runtime_snapshot = _runtime_directory_snapshot(previous_runtime)
+            if _runtime_files_match_receipt(owned_runtime_snapshot, previous_receipt):
+                if previous_runtime == target_runtime.resolve():
+                    previous_runtime_owned = True
+                else:
+                    retire_runtime = previous_runtime
+                    retire_runtime_snapshot = owned_runtime_snapshot
+            elif owned_runtime_snapshot is not None:
+                if not _runtime_directory_is_replaceable(owned_runtime_snapshot, previous_receipt):
+                    raise InstallFailure(
+                        INSTALL_EXIT_PREFLIGHT,
+                        "partial",
+                        "The receipted runtime directory changed or does not match the receipt",
+                    )
+                if previous_runtime != target_runtime.resolve():
+                    # Missing receipted files are replaceable but not reusable; retire the
+                    # legacy runtime through the same snapshot-checked swap transaction.
+                    retire_runtime = previous_runtime
+                    retire_runtime_snapshot = owned_runtime_snapshot
+
     token = os.getenv("ADOBEPY_TOKEN")
     if not token:
         raise InstallFailure(
@@ -600,23 +755,6 @@ def _execute_install(report: dict[str, Any], timeout: float) -> tuple[dict[str, 
     transaction.mkdir()
     bridge_stage = transaction / "uxp-plugin"
     runtime_stage: Optional[Path] = None
-    previous_receipt = _read_receipt(root)
-    previous_runtime_owned = False
-    if previous_receipt is not None and previous_receipt.get("runtime_owned"):
-        previous_runtime = previous_receipt.get("runtime_path")
-        if (
-            isinstance(previous_runtime, str)
-            and Path(previous_runtime).resolve() == runtime_path(root).resolve()
-        ):
-            try:
-                previous_runtime_files = _file_manifest(runtime_path(root))
-                previous_runtime_owned = previous_runtime_files == previous_receipt.get(
-                    "runtime_files"
-                ) and _manifest_digest(previous_runtime_files) == previous_receipt.get(
-                    "runtime_digest"
-                )
-            except (OSError, InstallFailure):
-                previous_runtime_owned = False
     cli = _configured_adobepy()
     if (
         previous_receipt is not None
@@ -624,14 +762,11 @@ def _execute_install(report: dict[str, Any], timeout: float) -> tuple[dict[str, 
         and not previous_runtime_owned
     ):
         cli = None
+    committed = False
+    cleanup_warnings: list[dict[str, Any]] = []
+    cleanup_requires_restart = False
     try:
         if cli is None:
-            if os.name != "nt":
-                raise InstallFailure(
-                    INSTALL_EXIT_PREFLIGHT,
-                    "runtime",
-                    "No official adobepy runtime bundle exists for this platform; configure DCC_MCP_PREMIERE_ADOBEPY",
-                )
             archive = transaction / "adobepy-runtime.zip"
             extracted = transaction / "runtime"
             _download_runtime(archive)
@@ -648,10 +783,52 @@ def _execute_install(report: dict[str, Any], timeout: float) -> tuple[dict[str, 
                     "lock",
                     lock.get("recommended_next_action", "Premiere restart is required"),
                 )
+        if _runtime_directory_snapshot(target_runtime) != target_runtime_snapshot:
+            raise InstallFailure(
+                INSTALL_EXIT_PREFLIGHT,
+                "partial",
+                "Runtime directory changed while staging; refusing to replace it",
+            )
+        if (
+            retire_runtime is not None
+            and _runtime_directory_snapshot(retire_runtime) != retire_runtime_snapshot
+        ):
+            raise InstallFailure(
+                INSTALL_EXIT_PREFLIGHT,
+                "partial",
+                "Retired runtime directory changed while staging; refusing to replace it",
+            )
+        bridge_stage_files = _file_manifest(bridge_stage)
+        runtime_stage_files = _file_manifest(runtime_stage) if runtime_stage is not None else None
         path = receipt_path(root)
         old_receipt = path.read_bytes() if path.is_file() else None
         swaps: list[dict[str, Any]] = []
         try:
+            if retire_runtime is not None:
+                lock = inspect_install_root(retire_runtime)
+                if lock.get("requires_restart"):
+                    raise InstallFailure(
+                        INSTALL_EXIT_REQUIRES_RESTART,
+                        "lock",
+                        lock.get("recommended_next_action", "Premiere restart is required"),
+                    )
+                backup = retire_runtime.parent / f".{retire_runtime.name}.{uuid.uuid4().hex}.backup"
+                os.replace(retire_runtime, backup)
+                swaps.append(
+                    {
+                        "target": retire_runtime,
+                        "stage": None,
+                        "backup": backup,
+                        "kind": "retired-runtime",
+                        "installed": False,
+                    }
+                )
+                if _runtime_directory_snapshot(backup) != retire_runtime_snapshot:
+                    raise InstallFailure(
+                        INSTALL_EXIT_PREFLIGHT,
+                        "partial",
+                        "Retired runtime directory changed before commit; rolled back",
+                    )
             for stage, target, kind in targets:
                 target.parent.mkdir(parents=True, exist_ok=True)
                 backup = (
@@ -666,14 +843,28 @@ def _execute_install(report: dict[str, Any], timeout: float) -> tuple[dict[str, 
                     "kind": kind,
                     "installed": False,
                 }
+                swaps.append(swap)
                 if backup is not None:
                     os.replace(target, backup)
-                swaps.append(swap)
+                    if (
+                        kind == "runtime"
+                        and _runtime_directory_snapshot(backup) != target_runtime_snapshot
+                    ):
+                        raise InstallFailure(
+                            INSTALL_EXIT_PREFLIGHT,
+                            "partial",
+                            "Runtime directory changed before commit; rolled back",
+                        )
                 os.replace(stage, target)
                 swap["installed"] = True
-            plugin_files = _file_manifest(plugin_path(root))
+            plugin_files = bridge_stage_files
             runtime_owned = runtime_stage is not None or previous_runtime_owned
-            runtime_files = _file_manifest(runtime_path(root)) if runtime_owned else []
+            if runtime_stage is not None:
+                runtime_files = runtime_stage_files or []
+            elif previous_runtime_owned and previous_receipt is not None:
+                runtime_files = previous_receipt["runtime_files"]
+            else:
+                runtime_files = []
             installed_cli = (
                 runtime_path(root) / "bin" / "adobepy.exe" if runtime_stage is not None else cli
             )
@@ -721,34 +912,73 @@ def _execute_install(report: dict[str, Any], timeout: float) -> tuple[dict[str, 
                 else INSTALL_EXIT_INSTALL
             )
             raise InstallFailure(code, "install", f"Install rolled back: {exc}") from exc
+        committed = True
         for swap in swaps:
             backup = swap["backup"]
             if backup is not None and backup.exists():
                 removed = safe_remove_tree(backup)
                 if not removed.get("success"):
+                    requires_restart = bool(removed.get("requires_restart"))
+                    cleanup_requires_restart = cleanup_requires_restart or requires_restart
+                    cleanup_warnings.append(
+                        {
+                            "stage": "cleanup",
+                            "path": str(backup),
+                            "message": removed.get("message", "Backup cleanup failed"),
+                            "requires_restart": requires_restart,
+                        }
+                    )
+    finally:
+        if transaction.exists():
+            removed = safe_remove_tree(transaction)
+            if not removed.get("success") and sys.exc_info()[0] is None:
+                if committed:
+                    requires_restart = bool(removed.get("requires_restart"))
+                    cleanup_requires_restart = cleanup_requires_restart or requires_restart
+                    cleanup_warnings.append(
+                        {
+                            "stage": "cleanup",
+                            "path": str(transaction),
+                            "message": removed.get("message", "Transaction cleanup failed"),
+                            "requires_restart": requires_restart,
+                        }
+                    )
+                else:
                     code = (
                         INSTALL_EXIT_REQUIRES_RESTART
                         if removed.get("requires_restart")
                         else INSTALL_EXIT_INSTALL
                     )
                     raise InstallFailure(
-                        code, "cleanup", removed.get("message", "Backup cleanup failed")
+                        code, "cleanup", removed.get("message", "Transaction cleanup failed")
                     )
-    finally:
-        if transaction.exists():
-            removed = safe_remove_tree(transaction)
-            if not removed.get("success") and sys.exc_info()[0] is None:
-                code = (
-                    INSTALL_EXIT_REQUIRES_RESTART
-                    if removed.get("requires_restart")
-                    else INSTALL_EXIT_INSTALL
-                )
-                raise InstallFailure(
-                    code, "cleanup", removed.get("message", "Transaction cleanup failed")
-                )
 
     report["steps"][-1] = {"id": report["verb"], "status": "ok", "previous_state": state}
+    if cleanup_warnings:
+        report["warnings"] = cleanup_warnings
+        report["steps"].extend(
+            {
+                "id": "cleanup",
+                "status": "requires_restart" if warning["requires_restart"] else "warning",
+                "message": f"{warning['message']} ({warning['path']})",
+            }
+            for warning in cleanup_warnings
+        )
     report["verify"] = verify_install(report, timeout)
+    if cleanup_requires_restart:
+        report["status"] = "requires_restart"
+        report["next_steps"] = [
+            {
+                "id": "restart-premiere-and-remove-leftover",
+                "description": (
+                    "Restart Adobe Premiere Pro, then remove leftover backup directories "
+                    "reported in warnings."
+                ),
+                "command": ["dcc-mcp-premiere", "status", "--json"],
+                "why": cleanup_warnings[0]["message"],
+            }
+        ]
+        return report, INSTALL_EXIT_REQUIRES_RESTART
     if report["verify"]["directly_usable"]:
         report["status"] = "ok"
         report["next_steps"] = []
@@ -951,8 +1181,8 @@ def _execute_uninstall(report: dict[str, Any]) -> tuple[dict[str, Any], int]:
         )
     owned = [target]
     if receipt.get("runtime_owned"):
-        runtime = Path(receipt.get("runtime_path", ""))
-        if runtime.resolve() != runtime_path(root).resolve():
+        runtime = _receipt_runtime_path(root, receipt)
+        if runtime is None:
             raise InstallFailure(
                 INSTALL_EXIT_PREFLIGHT,
                 "receipt",

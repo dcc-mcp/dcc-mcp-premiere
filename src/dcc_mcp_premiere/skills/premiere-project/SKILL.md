@@ -5,7 +5,7 @@ description: >-
   sequences, edits, markers, saves, frames, and AME export jobs through the
   official UXP-backed typed facade. Not for raw JavaScript execution.
 license: MIT
-compatibility: "Premiere Pro 25.6+ UXP; adobepy 0.12.0; dcc-mcp-core >=0.22.2,<1.0.0"
+compatibility: "Premiere Pro 25.6+ UXP; adobepy 0.17.0; dcc-mcp-core >=0.22.2,!=0.22.5,<1.0.0"
 allowed-tools: Python
 metadata:
   dcc-mcp:
