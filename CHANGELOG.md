@@ -2,6 +2,16 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.10.1](https://github.com/dcc-mcp/dcc-mcp-premiere/compare/v0.10.0...v0.10.1) (2026-12-25)
+
+
+### Bug Fixes
+
+* guard non-Windows runtime downloads inside _download_runtime ([23be4eb](https://github.com/dcc-mcp/dcc-mcp-premiere/commit/23be4eb200c7686d69416bec3d42935128c9159f))
+* reject linked runtime roots and report post-commit cleanup warnings ([4975cc2](https://github.com/dcc-mcp/dcc-mcp-premiere/commit/4975cc2a96e85ee302e6b5e5945aa42e5b10abd5))
+* support AdobePy 0.17.0 with guarded runtime upgrades ([6baca74](https://github.com/dcc-mcp/dcc-mcp-premiere/commit/6baca749b54026a921fc4242e5e83e31d65db74d))
+* support AdobePy 0.17.0 with guarded runtime upgrades ([9330a86](https://github.com/dcc-mcp/dcc-mcp-premiere/commit/9330a86f9e1e7f404a9f3b5aab0cd27eab0284dc))
+
 ## [0.10.0](https://github.com/dcc-mcp/dcc-mcp-premiere/compare/v0.9.0...v0.10.0) (2026-12-24)
 
 
