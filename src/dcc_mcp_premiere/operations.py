@@ -9,6 +9,7 @@ import ntpath
 import os
 import posixpath
 import re
+import stat
 import time
 from collections import deque
 from contextlib import ExitStack
@@ -2406,3 +2407,169 @@ def open_project(
         }
     except AdobePythonError as error:
         return {**report, "reason": f"open readback failed: {error}"}
+
+
+MAX_RELINK_SEARCH_ENTRIES = 50_000
+
+
+def _unique_media_files(directory: Path, names: set[str]) -> dict[str, Optional[Path]]:
+    """A second match is ambiguous. An incomplete search proves nothing."""
+    matches: dict[str, Optional[Path]] = {}
+    pending = [directory]
+    count = 0
+    try:
+        while pending:
+            with os.scandir(pending.pop()) as entries:
+                for entry in entries:
+                    count += 1
+                    if count > MAX_RELINK_SEARCH_ENTRIES:
+                        raise PremiereOperationError(
+                            "Media search limit exceeded; no items relinked."
+                        )
+                    if entry.is_symlink() or (
+                        os.name == "nt"
+                        and entry.stat(follow_symlinks=False).st_file_attributes
+                        & stat.FILE_ATTRIBUTE_REPARSE_POINT
+                    ):
+                        continue
+                    if entry.is_dir(follow_symlinks=False):
+                        pending.append(Path(entry.path))
+                    elif entry.is_file(follow_symlinks=False):
+                        name = os.path.normcase(entry.name)
+                        if name in names:
+                            matches[name] = None if name in matches else Path(entry.path)
+    except OSError as error:
+        raise PremiereOperationError(
+            "Media directory could not be fully scanned; no items relinked."
+        ) from error
+    return matches
+
+
+def relink_media(
+    *,
+    paths_by_id: Optional[dict[str, str]] = None,
+    search_dir: Optional[str] = None,
+    expected_project_guid: Optional[str] = None,
+    expected_project_path: Optional[str] = None,
+    app_factory=Premiere,
+) -> dict[str, Any]:
+    """Relink offline media by exact project item ID or unique original basename."""
+    if (paths_by_id is None) == (search_dir is None):
+        raise PremiereOperationError("Specify exactly one of paths_by_id or search_dir.")
+    input_roots = "DCC_MCP_PREMIERE_ALLOWED_INPUT_ROOTS"
+    targets: dict[str, str] = {}
+    skips = []
+    app = _app(app_factory)
+    project = _guarded_project(
+        app, *_parse_expected_project(expected_project_guid, expected_project_path)
+    )
+    guid, path = project.guid, project.path
+    if (
+        not isinstance(guid, str)
+        or not guid.strip()
+        or not isinstance(path, str)
+        or not path.strip()
+    ):
+        raise PremiereOperationError(
+            "Relinking needs a saved project with a readable GUID and path."
+        )
+    items, incomplete = _scan_media(project)
+    if incomplete:
+        raise PremiereOperationError("Project item scan incomplete; no items relinked.")
+    if paths_by_id is not None:
+        if not isinstance(paths_by_id, dict) or not 1 <= len(paths_by_id) <= MAX_MEDIA_FILES:
+            raise PremiereOperationError(
+                f"paths_by_id must map 1 to {MAX_MEDIA_FILES} item IDs to files."
+            )
+        offline = {
+            str(item.id) for item in items if item.is_offline is True and item.id is not None
+        }
+        for key, value in paths_by_id.items():
+            if not isinstance(key, str) or not key.strip() or key not in offline:
+                raise PremiereOperationError(f"Not a known offline project item ID: {key!r}")
+            targets[key] = str(
+                _allowed_path(value, variable=input_roots, field="media path", must_exist=True)
+            )
+    else:
+        directory = _allowed_path(
+            search_dir, variable=input_roots, field="search_dir", must_exist=False
+        )
+        if not directory.is_dir():
+            raise PremiereOperationError("search_dir must be an existing directory.")
+        offline_items = [item for item in items if item.is_offline is True]
+        if len(offline_items) > MAX_MEDIA_FILES:
+            raise PremiereOperationError(
+                f"More than {MAX_MEDIA_FILES} offline items; submit explicit ID batches."
+            )
+        names = {}
+        for item in offline_items:
+            name = ntpath.basename(item.media_path or "")
+            if item.id is None or not str(item.id).strip() or not name:
+                skips.append(
+                    {"project_item_id": item.id, "reason": "missing_id_or_original_filename"}
+                )
+            else:
+                names[str(item.id)] = os.path.normcase(name)
+        matches = _unique_media_files(directory, set(names.values())) if names else {}
+        for key, name in names.items():
+            candidate = matches.get(name)
+            if candidate is None:
+                skips.append(
+                    {
+                        "project_item_id": key,
+                        "reason": "ambiguous" if name in matches else "not_found",
+                    }
+                )
+            else:
+                targets[key] = str(
+                    _allowed_path(
+                        str(candidate), variable=input_roots, field="media path", must_exist=True
+                    )
+                )
+    # Each SDK write is independent. Record the last *verified* item; never retry a write.
+    results: dict[str, Any] = {
+        "status": "complete",
+        "verified": [],
+        "skipped": skips,
+        "not_attempted": [],
+    }
+    if search_dir is not None:
+        unknown = sum(item.is_offline is None for item in items)
+        if unknown:
+            results.update(status="incomplete", offline_state_unknown_count=unknown)
+    keys = list(targets)
+    for index, key in enumerate(keys):
+        attempted = False
+        try:
+            if not _same_project(app.project, guid, path):
+                raise PremiereOperationError("Active project changed before relink.")
+            attempted = True
+            receipt = project.change_media_path(
+                key, targets[key], override_compatibility_check=False
+            )
+            actual = receipt.get("mediaPath") if isinstance(receipt, dict) else None
+            item = receipt.get("item") if isinstance(receipt, dict) else None
+            if (
+                not _same_project(app.project, guid, path)
+                or not isinstance(item, dict)
+                or item.get("id") is None
+                or str(item["id"]) != key
+                or not isinstance(actual, str)
+                or not actual.strip()
+                or _comparable_path(actual) != _comparable_path(targets[key])
+                or receipt.get("offlineAfter") is not False
+            ):
+                raise PremiereOperationError(
+                    "Relink readback did not confirm the project, item, path and online state."
+                )
+        except Exception as error:
+            results.update(
+                status="incomplete",
+                stopped={"project_item_id": key, "attempted": attempted, "reason": str(error)},
+                not_attempted=keys[index + int(attempted) :],
+            )
+            return results
+        results["verified"].append({"project_item_id": key, "media_path": actual})
+    if skips:
+        results["status"] = "incomplete"
+    return results

@@ -90,6 +90,21 @@ path together; when an older bridge cannot return a valid GUID, pass
 project identity into host write calls, these checks guard against stale state
 at call entry rather than concurrent manual project switches mid-call.
 
+## Offline media
+
+Use `relink_media` on a saved active project. Pass exactly one of
+`paths_by_id: {"<project item ID>": "<absolute replacement file>"}` or
+`search_dir: "<absolute directory>"`. Both modes use the input roots. The
+directory search matches the original filename, not the editable display name;
+missing and ambiguous matches are skipped. Linked directories and symlinks are
+not followed. An incomplete search (including the 50,000-entry limit) makes
+no writes. At most 100 offline items can be relinked per call.
+
+Check `status`, `verified`, `skipped`, and `not_attempted`. On a host error
+or ambiguous readback, the report also names the `stopped` item. If it was
+attempted it may already have changed: inspect before retrying. This tool
+neither saves the project nor changes the original media files.
+
 ## Path policy
 
 Projects opened and media imported must be inside `DCC_MCP_PREMIERE_ALLOWED_INPUT_ROOTS`. Project,
