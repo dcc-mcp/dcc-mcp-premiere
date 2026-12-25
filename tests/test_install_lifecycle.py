@@ -1455,6 +1455,23 @@ def test_linux_lifecycle_preflight_fails_closed_without_writes(tmp_path, monkeyp
     assert not install_root.exists()
 
 
+def test_download_runtime_refuses_non_windows_platform(tmp_path, monkeypatch):
+    archive = tmp_path / "adobepy-runtime.zip"
+
+    def fail_urlopen(*_args, **_kwargs):
+        raise AssertionError("network download must not be attempted on non-Windows platforms")
+
+    monkeypatch.setattr(installer.urllib.request, "urlopen", fail_urlopen)
+    with monkeypatch.context() as patched:
+        patched.setattr(installer.os, "name", "posix")
+        with pytest.raises(installer.InstallFailure, match="Windows x64") as raised:
+            installer._download_runtime(archive)
+
+    assert raised.value.exit_code == 10
+    assert raised.value.stage == "runtime"
+    assert not archive.exists()
+
+
 def test_windows_version_resource_words_are_decoded_in_file_version_order():
     assert installer._format_windows_version(25 << 16 | 6, 3 << 16 | 17) == "25.6.3.17"
 

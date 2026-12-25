@@ -489,6 +489,12 @@ def _installation_state(root: Path) -> str:
 
 
 def _download_runtime(archive: Path) -> None:
+    if os.name != "nt":
+        raise InstallFailure(
+            INSTALL_EXIT_PREFLIGHT,
+            "runtime",
+            "Automatic adobepy runtime download is only supported on Windows x64; configure DCC_MCP_PREMIERE_ADOBEPY",
+        )
     request = urllib.request.Request(
         ADOBEPY_WINDOWS_URL, headers={"User-Agent": "dcc-mcp-premiere-installer/1"}
     )
@@ -737,12 +743,6 @@ def _execute_install(report: dict[str, Any], timeout: float) -> tuple[dict[str, 
         cli = None
     try:
         if cli is None:
-            if os.name != "nt":
-                raise InstallFailure(
-                    INSTALL_EXIT_PREFLIGHT,
-                    "runtime",
-                    "Automatic adobepy runtime download is only supported on Windows x64; configure DCC_MCP_PREMIERE_ADOBEPY",
-                )
             archive = transaction / "adobepy-runtime.zip"
             extracted = transaction / "runtime"
             _download_runtime(archive)
