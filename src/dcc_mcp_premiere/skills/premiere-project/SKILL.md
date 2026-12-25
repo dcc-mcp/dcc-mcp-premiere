@@ -96,11 +96,15 @@ Use `relink_media` on a saved active project. Pass exactly one of
 `paths_by_id: {"<project item ID>": "<absolute replacement file>"}` or
 `search_dir: "<absolute directory>"`. Both modes use the input roots. The
 directory search matches the original filename, not the editable display name;
-missing and ambiguous matches are skipped. Linked directories and symlinks are
+missing and ambiguous matches are skipped. If multiple offline assets with the
+same filename have different original paths, directory search skips all of them;
+use explicit item-ID mappings instead. Linked directories and symlinks are
 not followed. An incomplete search (including the 50,000-entry limit) makes
 no writes. At most 100 offline items can be relinked per call.
 
-Check `status`, `verified`, `skipped`, and `not_attempted`. On a host error
+Before every write, the tool rechecks the item is still offline with its original
+path; if it has changed, the batch stops without modifying that item. Check
+`status`, `verified`, `skipped`, and `not_attempted`. On a host error
 or ambiguous readback, the report also names the `stopped` item. If it was
 attempted it may already have changed: inspect before retrying. This tool
 neither saves the project nor changes the original media files.

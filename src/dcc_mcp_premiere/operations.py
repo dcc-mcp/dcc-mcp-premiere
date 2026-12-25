@@ -2330,9 +2330,36 @@ def _scan_media(project: Any) -> tuple[list[Any], bool]:
     root = project.root_item
     if root is None:
         return [], True
-    entries, truncated = _walk_items(root, MAX_SCAN_ITEMS)
-    truncated |= any(depth == 32 and item.is_bin and item.child_count for item, depth in entries)
-    return [item for item, _ in entries if item.is_clip and not item.is_sequence], truncated
+    queue = deque((child, 0) for child in root.children)
+    media = []
+    seen_ids: set[str] = set()
+    scanned = 0
+    incomplete = False
+    # Unlike the general read tool's scan, never deduplicate unidentified media
+    # by its display/tree name: two offline clips can have the same name.
+    while queue and scanned < MAX_SCAN_ITEMS:
+        item, depth = queue.popleft()
+        scanned += 1
+        key = str(item.id) if item.id is not None else ""
+        if key:
+            if key in seen_ids:
+                continue
+            seen_ids.add(key)
+        if item.is_clip and not item.is_sequence:
+            media.append(item)
+        if item.is_bin:
+            if not key or depth >= 32:
+                # Without an ID the SDK would resolve the bin by a non-unique
+                # fallback name. Do not scan potentially unrelated children.
+                incomplete |= bool(item.child_count)
+            else:
+                queue.extend((child, depth + 1) for child in item.children)
+    return media, incomplete or bool(queue)
+
+
+def _source_path(item: Any) -> Optional[str]:
+    value = item.media_path
+    return _comparable_path(value) if isinstance(value, str) and value.strip() else None
 
 
 def open_project(
@@ -2476,16 +2503,18 @@ def relink_media(
     items, incomplete = _scan_media(project)
     if incomplete:
         raise PremiereOperationError("Project item scan incomplete; no items relinked.")
+    source_paths = {
+        str(item.id): _source_path(item)
+        for item in items
+        if item.id is not None and str(item.id).strip() and item.is_offline is True
+    }
     if paths_by_id is not None:
         if not isinstance(paths_by_id, dict) or not 1 <= len(paths_by_id) <= MAX_MEDIA_FILES:
             raise PremiereOperationError(
                 f"paths_by_id must map 1 to {MAX_MEDIA_FILES} item IDs to files."
             )
-        offline = {
-            str(item.id) for item in items if item.is_offline is True and item.id is not None
-        }
         for key, value in paths_by_id.items():
-            if not isinstance(key, str) or not key.strip() or key not in offline:
+            if not isinstance(key, str) or not key.strip() or key not in source_paths:
                 raise PremiereOperationError(f"Not a known offline project item ID: {key!r}")
             targets[key] = str(
                 _allowed_path(value, variable=input_roots, field="media path", must_exist=True)
@@ -2502,18 +2531,24 @@ def relink_media(
                 f"More than {MAX_MEDIA_FILES} offline items; submit explicit ID batches."
             )
         names = {}
+        origins: dict[str, set[str]] = {}
         for item in offline_items:
-            name = ntpath.basename(item.media_path or "")
+            source = _source_path(item)
+            name = os.path.normcase(ntpath.basename(item.media_path or ""))
+            if name and source:
+                origins.setdefault(name, set()).add(source)
             if item.id is None or not str(item.id).strip() or not name:
                 skips.append(
                     {"project_item_id": item.id, "reason": "missing_id_or_original_filename"}
                 )
             else:
-                names[str(item.id)] = os.path.normcase(name)
+                names[str(item.id)] = name
         matches = _unique_media_files(directory, set(names.values())) if names else {}
         for key, name in names.items():
             candidate = matches.get(name)
-            if candidate is None:
+            if len(origins.get(name, ())) > 1:
+                skips.append({"project_item_id": key, "reason": "ambiguous"})
+            elif candidate is None:
                 skips.append(
                     {
                         "project_item_id": key,
@@ -2541,6 +2576,22 @@ def relink_media(
     for index, key in enumerate(keys):
         attempted = False
         try:
+            active = app.project
+            if not _same_project(active, guid, path):
+                raise PremiereOperationError("Active project changed before relink.")
+            current_items, incomplete = _scan_media(active)
+            current = [
+                item for item in current_items if item.id is not None and str(item.id) == key
+            ]
+            if (
+                incomplete
+                or len(current) != 1
+                or current[0].is_offline is not True
+                or _source_path(current[0]) != source_paths[key]
+            ):
+                raise PremiereOperationError(
+                    "Offline project item or its original media path changed before relink."
+                )
             if not _same_project(app.project, guid, path):
                 raise PremiereOperationError("Active project changed before relink.")
             attempted = True
@@ -2557,6 +2608,7 @@ def relink_media(
                 or not isinstance(actual, str)
                 or not actual.strip()
                 or _comparable_path(actual) != _comparable_path(targets[key])
+                or receipt.get("offlineBefore") is not True
                 or receipt.get("offlineAfter") is not False
             ):
                 raise PremiereOperationError(

@@ -1219,7 +1219,12 @@ def relink_setup(facade, tmp_path, monkeypatch):
     def change(key, target, *, override_compatibility_check):
         assert override_compatibility_check is False
         calls.append((key, target))
-        return {"item": {"id": key}, "offlineAfter": False, "mediaPath": target}
+        return {
+            "item": {"id": key},
+            "offlineBefore": True,
+            "offlineAfter": False,
+            "mediaPath": target,
+        }
 
     app.project.change_media_path = change
     return app, factory, folder, calls
@@ -1286,7 +1291,9 @@ def test_incomplete_search_never_uses_partial_index(relink_setup, monkeypatch):
     assert not calls
 
 
-@pytest.mark.parametrize("failure", ["path", "item", "offline", "no_receipt", "rpc", "switch"])
+@pytest.mark.parametrize(
+    "failure", ["path", "item", "offline", "online_before", "no_receipt", "rpc", "switch"]
+)
 def test_mid_batch_failure_preserves_verified_and_does_not_retry(relink_setup, failure):
     app, factory, folder, calls = relink_setup
     target = folder / "found.mov"
@@ -1302,6 +1309,8 @@ def test_mid_batch_failure_preserves_verified_and_does_not_retry(relink_setup, f
                 receipt["item"]["id"] = "wrong"
             if failure == "offline":
                 receipt["offlineAfter"] = None
+            if failure == "online_before":
+                receipt["offlineBefore"] = False
             if failure == "no_receipt":
                 return None
             if failure == "rpc":
@@ -1343,3 +1352,96 @@ def test_search_does_not_claim_unknown_offline_items_were_verified(relink_setup)
     assert result["status"] == "incomplete"
     assert result["offline_state_unknown_count"] == 3
     assert not calls
+
+
+@pytest.mark.parametrize("shared_original", [False, True])
+def test_relink_search_resolves_original_source_name_collision(relink_setup, shared_original):
+    app, factory, folder, calls = relink_setup
+    a, b, _ = app.project.root_item.children
+    app.project.root_item.children = [a, b]
+    a.media_path = "D:/Camera_A/day1/take001.mov"
+    b.media_path = a.media_path if shared_original else "D:/Camera_B/day1/take001.mov"
+    target = folder / "take001.mov"
+    target.touch()
+
+    result = operations.relink_media(search_dir=str(folder), app_factory=factory)
+    if shared_original:
+        assert result["status"] == "complete"
+        assert calls == [("a", str(target)), ("b", str(target))]
+    else:
+        assert result["status"] == "incomplete"
+        assert result["skipped"] == [
+            {"project_item_id": "a", "reason": "ambiguous"},
+            {"project_item_id": "b", "reason": "ambiguous"},
+        ]
+        assert not calls
+
+        # Explicit IDs, not basename guessing, may deliberately choose the same file.
+        result = operations.relink_media(
+            paths_by_id={"a": str(target), "b": str(target)}, app_factory=factory
+        )
+        assert result["status"] == "complete"
+        assert calls == [("a", str(target)), ("b", str(target))]
+
+
+def test_open_reports_all_unidentified_offline_media(project_open):
+    _, factory, path, opened, _, _ = project_open
+    items = [
+        FakeItem(None, "take001.mov", media_path=f"D:/{camera}/take001.mov")
+        for camera in ("Camera_A", "Camera_B")
+    ]
+    for item in items:
+        item.is_offline = True
+    opened.root_item.children = items
+    report = operations.open_project(path=str(path), app_factory=factory)
+    assert report["status"] == "opened"
+    assert not report["offline_items_truncated"]
+    assert [entry["media_path"] for entry in report["offline_items"]] == [
+        item.media_path for item in items
+    ]
+
+
+def test_relink_search_does_not_hide_unidentified_offline_items(relink_setup):
+    app, factory, folder, calls = relink_setup
+    a, b, c = app.project.root_item.children
+    a.media_path = "D:/Camera_A/take001.mov"
+    b.media_path = "D:/Camera_B/take001.mov"
+    c.media_path = "D:/Camera_C/take001.mov"
+    a.id = b.id = None
+    (folder / "take001.mov").touch()
+    report = operations.relink_media(search_dir=str(folder), app_factory=factory)
+    assert report["status"] == "incomplete"
+    assert len(report["skipped"]) == 3
+    assert report["skipped"][-1] == {"project_item_id": "c", "reason": "ambiguous"}
+    assert not calls
+
+
+@pytest.mark.parametrize("changed", ["online", "path", "id"])
+def test_relink_rechecks_current_item_before_each_write(relink_setup, changed):
+    app, factory, folder, calls = relink_setup
+    target = folder / "found.mov"
+    target.touch()
+    change = app.project.change_media_path
+
+    def change_previous(key, path, **kwargs):
+        result = change(key, path, **kwargs)
+        if key == "a":
+            later = app.project.root_item.children[1]
+            if changed == "online":
+                later.is_offline = False
+            elif changed == "path":
+                later.media_path = "D:/changed/b.mov"
+            else:
+                later.id = "new-id"
+        return result
+
+    app.project.change_media_path = change_previous
+    report = operations.relink_media(
+        paths_by_id={key: str(target) for key in "abc"}, app_factory=factory
+    )
+    assert calls == [("a", str(target))]
+    assert report["status"] == "incomplete"
+    assert report["stopped"]["project_item_id"] == "b"
+    assert report["stopped"]["attempted"] is False
+    assert report["verified"] == [{"project_item_id": "a", "media_path": str(target)}]
+    assert report["not_attempted"] == ["b", "c"]
