@@ -151,6 +151,8 @@ Inspection:
 Project and timeline authoring:
 
 - `create_bin`
+- `open_project`
+- `relink_media`
 - `import_media`
 - `import_media_manifest`
 - `create_sequence`
@@ -184,8 +186,9 @@ Check `host_result` and the independent placement `readback` before retrying.
 `import_media_manifest`, `create_configured_sequence`, and
 `build_timeline_from_sidecar` accept allowlisted JSON manifests and sidecars.
 Media originals are never moved; each asset is identified by `asset_id`,
-`source_path`, and an optional SHA-256 digest. In-place relinking is not
-supported and `relink: true` is refused. The sidecar declares
+`source_path`, and an optional SHA-256 digest. The manifest import does not relink
+existing clips and refuses `relink: true`; use the separate `relink_media` tool
+for offline clips in the active project. The sidecar declares
 `sidecar_version: "1"`, `frame_rate`, and `entries` with `entry_id`,
 `asset_id`, `start_timecode` (`HH:MM:SS:FF` or `MM:SS:FF`), and either
 `kind: "clip"` with declared `duration_seconds` and track indices or
@@ -213,7 +216,7 @@ an After Effects adapter; this tool does not claim to run AE.
 
 The adapter resolves paths before calling Premiere and confines them to:
 
-- `DCC_MCP_PREMIERE_ALLOWED_INPUT_ROOTS` for imported media
+- `DCC_MCP_PREMIERE_ALLOWED_INPUT_ROOTS` for opened projects and imported media
 - `DCC_MCP_PREMIERE_ALLOWED_OUTPUT_ROOTS` for `.prproj` and exported media
 - `DCC_MCP_PREMIERE_ALLOWED_PRESET_ROOTS` for `.sqpreset` and `.epr` files
 

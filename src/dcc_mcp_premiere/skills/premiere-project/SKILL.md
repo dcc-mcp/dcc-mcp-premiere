@@ -50,7 +50,11 @@ path for acquiring and generating a bridge.
 
 ## Recommended flow
 
-1. Call `get_status`, then `inspect_project`.
+1. Call `get_status`, then `inspect_project`. To switch projects, pass an existing
+   allowlisted `.prproj` to `open_project`. It refuses hosts without native
+   dialog suppression, verifies the opened and active identity, and reports
+   offline media without relinking or saving. Its optional guards refer to the
+   project active **before** the switch.
 2. Use `list_project_items` and `list_sequences` to resolve stable IDs.
    For a media clip, `get_media_frame_rate` reads Premiere's native footage
    interpretation frame rate by exact project item ID, preserving fractional
@@ -86,9 +90,28 @@ path together; when an older bridge cannot return a valid GUID, pass
 project identity into host write calls, these checks guard against stale state
 at call entry rather than concurrent manual project switches mid-call.
 
+## Offline media
+
+Use `relink_media` on a saved active project. Pass exactly one of
+`paths_by_id: {"<project item ID>": "<absolute replacement file>"}` or
+`search_dir: "<absolute directory>"`. Both modes use the input roots. The
+directory search matches the original filename, not the editable display name;
+missing and ambiguous matches are skipped. If multiple offline assets with the
+same filename have different original paths, directory search skips all of them;
+use explicit item-ID mappings instead. Linked directories and symlinks are
+not followed. An incomplete search (including the 50,000-entry limit) makes
+no writes. At most 100 offline items can be relinked per call.
+
+Before every write, the tool rechecks the item is still offline with its original
+path; if it has changed, the batch stops without modifying that item. Check
+`status`, `verified`, `skipped`, and `not_attempted`. On a host error
+or ambiguous readback, the report also names the `stopped` item. If it was
+attempted it may already have changed: inspect before retrying. This tool
+neither saves the project nor changes the original media files.
+
 ## Path policy
 
-Media imports must be inside `DCC_MCP_PREMIERE_ALLOWED_INPUT_ROOTS`. Project,
+Projects opened and media imported must be inside `DCC_MCP_PREMIERE_ALLOWED_INPUT_ROOTS`. Project,
 frame, and media exports must be inside
 `DCC_MCP_PREMIERE_ALLOWED_OUTPUT_ROOTS`. Sequence and AME presets must be
 inside `DCC_MCP_PREMIERE_ALLOWED_PRESET_ROOTS`. Each variable uses the platform

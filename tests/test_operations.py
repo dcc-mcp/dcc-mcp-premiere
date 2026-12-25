@@ -1092,3 +1092,356 @@ def test_invalid_expected_project_guards_fail_before_connecting(guard_kwargs):
 
     with pytest.raises(operations.PremiereOperationError):
         operations.create_bin(name="b", app_factory=fail_if_called, **guard_kwargs)
+
+
+class _OpenOptions:
+    def __init__(self, missing=None):
+        self.missing = missing
+        self.setters = []
+        self.released = False
+
+    def construct(self, name):
+        assert name == "OpenProjectOptions"
+        if self.missing == name:
+            raise HostScriptError("unavailable")
+        return self
+
+    def call(self, name, value):
+        if self.missing == name:
+            raise HostScriptError("unavailable")
+        self.setters.append((name, value))
+
+    def release(self):
+        self.released = True
+
+
+@pytest.fixture
+def project_open(tmp_path, monkeypatch, facade):
+    app, factory = facade
+    path = tmp_path / "fixture.prproj"
+    path.touch()
+    monkeypatch.setenv("DCC_MCP_PREMIERE_ALLOWED_INPUT_ROOTS", str(tmp_path))
+    opened = FakeProject(app.project.root_item, FakeSequence(), path)
+    opened.guid = "new-guid"
+    item = opened.root_item.children[0]
+    item.is_offline = True
+    options = _OpenOptions()
+    app.dom = SimpleNamespace(root=lambda name: options if name == "module" else None)
+    calls = []
+
+    def do_open(value, **flags):
+        calls.append((value, flags))
+        app.project = opened
+        return opened
+
+    app.app = SimpleNamespace(open_project=do_open)
+    return app, factory, path, opened, options, calls
+
+
+def test_open_project_quietly_reports_actual_offline_items(project_open):
+    app, factory, path, opened, options, calls = project_open
+    app.project = None  # Opening without an expected current project is valid.
+    result = operations.open_project(path=str(path), app_factory=factory)
+    assert result["status"] == "opened" and result["project"]["guid"] == opened.guid
+    assert [e["project_item_id"] for e in result["offline_items"]] == ["item-1"]
+    assert not result["offline_items_truncated"]
+    assert calls == [
+        (
+            str(path),
+            {
+                "show_locate_file_dialog": False,
+                "show_warning_dialog": False,
+                "show_convert_project_dialog": False,
+                "add_to_mru_list": False,
+            },
+        )
+    ]
+    assert options.setters == [
+        (n, False)
+        for n in ("setShowLocateFileDialog", "setShowWarningDialog", "setShowConvertProjectDialog")
+    ]
+    assert options.released
+
+
+@pytest.mark.parametrize(
+    "missing",
+    [
+        "OpenProjectOptions",
+        "setShowLocateFileDialog",
+        "setShowWarningDialog",
+        "setShowConvertProjectDialog",
+    ],
+)
+def test_open_project_never_uses_dialog_fallback(project_open, missing):
+    _, factory, path, _, options, calls = project_open
+    options.missing = missing
+    with pytest.raises(operations.PremiereOperationError, match="not opened"):
+        operations.open_project(path=str(path), app_factory=factory)
+    assert not calls and options.released
+
+
+def test_open_project_refuses_invalid_path_and_stale_guard(project_open, monkeypatch):
+    _, factory, path, _, _, calls = project_open
+    for bad in (path.with_suffix(".mov"), path.with_name("missing.prproj")):
+        with pytest.raises(operations.PremiereOperationError):
+            operations.open_project(path=str(bad), app_factory=factory)
+    with pytest.raises(operations.PremiereOperationError, match="not the expected"):
+        operations.open_project(path=str(path), expected_project_guid="wrong", app_factory=factory)
+    monkeypatch.setenv("DCC_MCP_PREMIERE_ALLOWED_INPUT_ROOTS", str(path.parent / "unrelated"))
+    with pytest.raises(operations.PremiereOperationError, match="outside"):
+        operations.open_project(path=str(path), app_factory=factory)
+    assert not calls
+
+
+def test_open_project_never_enumerates_wrong_active_project(project_open):
+    app, factory, path, opened, _, _ = project_open
+    app.app.open_project = lambda *a, **kw: opened  # Host did not activate the requested project.
+    app.project.root_item = None
+    literal = operations.open_project(path=str(path), app_factory=factory)
+    assert literal["status"] == "unverified" and "offline_items" not in literal
+
+
+@pytest.fixture
+def relink_setup(facade, tmp_path, monkeypatch):
+    app, factory = facade
+    monkeypatch.setenv("DCC_MCP_PREMIERE_ALLOWED_INPUT_ROOTS", str(tmp_path))
+    folder = tmp_path / "replacement"
+    folder.mkdir()
+    items = [
+        FakeItem(key, "renamed display title", media_path=f"/unmounted/{key}.mov")
+        for key in ("a", "b", "c")
+    ]
+    for item in items:
+        item.is_offline = True
+    app.project.root_item.children = items
+    calls = []
+
+    def change(key, target, *, override_compatibility_check):
+        assert override_compatibility_check is False
+        calls.append((key, target))
+        return {
+            "item": {"id": key},
+            "offlineBefore": True,
+            "offlineAfter": False,
+            "mediaPath": target,
+        }
+
+    app.project.change_media_path = change
+    return app, factory, folder, calls
+
+
+def test_explicit_relinks_preflight_then_confirm_each(relink_setup):
+    _, factory, folder, calls = relink_setup
+    target = folder / "new_name.mov"
+    target.touch()
+    for invalid in (
+        {"nonexistent": str(target)},
+        {"b": str(folder / "missing.mov")},
+        {"c": "relative.mov"},
+    ):
+        with pytest.raises(operations.PremiereOperationError):
+            operations.relink_media(paths_by_id={"a": str(target), **invalid}, app_factory=factory)
+    assert not calls
+    result = operations.relink_media(paths_by_id={"a": str(target)}, app_factory=factory)
+    assert calls == [("a", str(target))]
+    assert result == {
+        "status": "complete",
+        "verified": [{"project_item_id": "a", "media_path": str(target)}],
+        "skipped": [],
+        "not_attempted": [],
+    }
+
+
+def test_search_relinks_only_unique_original_filename(relink_setup):
+    _, factory, folder, calls = relink_setup
+    sub = folder / "sub"
+    sub.mkdir()
+    for p in (folder / "a.mov", sub / "b.mov", folder / "b.mov"):
+        p.touch()
+    result = operations.relink_media(search_dir=str(folder), app_factory=factory)
+    assert calls == [("a", str(folder / "a.mov"))]
+    assert result["status"] == "incomplete"
+    assert result["skipped"] == [
+        {"project_item_id": "b", "reason": "ambiguous"},
+        {"project_item_id": "c", "reason": "not_found"},
+    ]
+
+
+def test_incomplete_search_never_uses_partial_index(relink_setup, monkeypatch):
+    _, factory, folder, calls = relink_setup
+    (folder / "a.mov").touch()
+    sub = folder / "sub"
+    sub.mkdir()
+    (sub / "a.mov").touch()
+    monkeypatch.setattr(operations, "MAX_RELINK_SEARCH_ENTRIES", 2)
+    with pytest.raises(operations.PremiereOperationError, match="limit"):
+        operations.relink_media(search_dir=str(folder), app_factory=factory)
+    assert calls == []
+    monkeypatch.setattr(operations, "MAX_RELINK_SEARCH_ENTRIES", 50000)
+    original = os.scandir
+
+    def deny(path):
+        if Path(path) == sub:
+            raise PermissionError("unreadable")
+        return original(path)
+
+    monkeypatch.setattr(os, "scandir", deny)
+    with pytest.raises(operations.PremiereOperationError, match="fully scanned"):
+        operations.relink_media(search_dir=str(folder), app_factory=factory)
+    assert not calls
+
+
+@pytest.mark.parametrize(
+    "failure", ["path", "item", "offline", "online_before", "no_receipt", "rpc", "switch"]
+)
+def test_mid_batch_failure_preserves_verified_and_does_not_retry(relink_setup, failure):
+    app, factory, folder, calls = relink_setup
+    target = folder / "found.mov"
+    target.touch()
+    change = app.project.change_media_path
+
+    def change_with_failure(key, path, **kwargs):
+        receipt = change(key, path, **kwargs)
+        if key == "b":
+            if failure == "path":
+                receipt["mediaPath"] = str(folder / "different.mov")
+            if failure == "item":
+                receipt["item"]["id"] = "wrong"
+            if failure == "offline":
+                receipt["offlineAfter"] = None
+            if failure == "online_before":
+                receipt["offlineBefore"] = False
+            if failure == "no_receipt":
+                return None
+            if failure == "rpc":
+                raise HostScriptError("lost reply")
+            if failure == "switch":
+                app.project = SimpleNamespace(guid="different", path=path)
+        return receipt
+
+    app.project.change_media_path = change_with_failure
+    result = operations.relink_media(
+        paths_by_id={key: str(target) for key in "abc"}, app_factory=factory
+    )
+    assert [key for key, _ in calls] == ["a", "b"]
+    assert result["status"] == "incomplete" and result["not_attempted"] == ["c"]
+    assert result["verified"] == [{"project_item_id": "a", "media_path": str(target)}]
+    assert result["stopped"]["project_item_id"] == "b" and result["stopped"]["attempted"] is True
+
+
+def test_relink_refuses_bad_guard_both_modes_and_incomplete_project(relink_setup, monkeypatch):
+    _, factory, folder, calls = relink_setup
+    for kw in (
+        {"expected_project_path": "elsewhere", "search_dir": str(folder)},
+        {},
+        {"paths_by_id": {}, "search_dir": str(folder)},
+    ):
+        with pytest.raises(operations.PremiereOperationError):
+            operations.relink_media(app_factory=factory, **kw)
+    monkeypatch.setattr(operations, "MAX_SCAN_ITEMS", 1)
+    with pytest.raises(operations.PremiereOperationError, match="scan incomplete"):
+        operations.relink_media(search_dir=str(folder), app_factory=factory)
+    assert not calls
+
+
+def test_search_does_not_claim_unknown_offline_items_were_verified(relink_setup):
+    app, factory, folder, calls = relink_setup
+    for item in app.project.root_item.children:
+        item.is_offline = None
+    result = operations.relink_media(search_dir=str(folder), app_factory=factory)
+    assert result["status"] == "incomplete"
+    assert result["offline_state_unknown_count"] == 3
+    assert not calls
+
+
+@pytest.mark.parametrize("shared_original", [False, True])
+def test_relink_search_resolves_original_source_name_collision(relink_setup, shared_original):
+    app, factory, folder, calls = relink_setup
+    a, b, _ = app.project.root_item.children
+    app.project.root_item.children = [a, b]
+    a.media_path = "D:/Camera_A/day1/take001.mov"
+    b.media_path = a.media_path if shared_original else "D:/Camera_B/day1/take001.mov"
+    target = folder / "take001.mov"
+    target.touch()
+
+    result = operations.relink_media(search_dir=str(folder), app_factory=factory)
+    if shared_original:
+        assert result["status"] == "complete"
+        assert calls == [("a", str(target)), ("b", str(target))]
+    else:
+        assert result["status"] == "incomplete"
+        assert result["skipped"] == [
+            {"project_item_id": "a", "reason": "ambiguous"},
+            {"project_item_id": "b", "reason": "ambiguous"},
+        ]
+        assert not calls
+
+        # Explicit IDs, not basename guessing, may deliberately choose the same file.
+        result = operations.relink_media(
+            paths_by_id={"a": str(target), "b": str(target)}, app_factory=factory
+        )
+        assert result["status"] == "complete"
+        assert calls == [("a", str(target)), ("b", str(target))]
+
+
+def test_open_reports_all_unidentified_offline_media(project_open):
+    _, factory, path, opened, _, _ = project_open
+    items = [
+        FakeItem(None, "take001.mov", media_path=f"D:/{camera}/take001.mov")
+        for camera in ("Camera_A", "Camera_B")
+    ]
+    for item in items:
+        item.is_offline = True
+    opened.root_item.children = items
+    report = operations.open_project(path=str(path), app_factory=factory)
+    assert report["status"] == "opened"
+    assert not report["offline_items_truncated"]
+    assert [entry["media_path"] for entry in report["offline_items"]] == [
+        item.media_path for item in items
+    ]
+
+
+def test_relink_search_does_not_hide_unidentified_offline_items(relink_setup):
+    app, factory, folder, calls = relink_setup
+    a, b, c = app.project.root_item.children
+    a.media_path = "D:/Camera_A/take001.mov"
+    b.media_path = "D:/Camera_B/take001.mov"
+    c.media_path = "D:/Camera_C/take001.mov"
+    a.id = b.id = None
+    (folder / "take001.mov").touch()
+    report = operations.relink_media(search_dir=str(folder), app_factory=factory)
+    assert report["status"] == "incomplete"
+    assert len(report["skipped"]) == 3
+    assert report["skipped"][-1] == {"project_item_id": "c", "reason": "ambiguous"}
+    assert not calls
+
+
+@pytest.mark.parametrize("changed", ["online", "path", "id"])
+def test_relink_rechecks_current_item_before_each_write(relink_setup, changed):
+    app, factory, folder, calls = relink_setup
+    target = folder / "found.mov"
+    target.touch()
+    change = app.project.change_media_path
+
+    def change_previous(key, path, **kwargs):
+        result = change(key, path, **kwargs)
+        if key == "a":
+            later = app.project.root_item.children[1]
+            if changed == "online":
+                later.is_offline = False
+            elif changed == "path":
+                later.media_path = "D:/changed/b.mov"
+            else:
+                later.id = "new-id"
+        return result
+
+    app.project.change_media_path = change_previous
+    report = operations.relink_media(
+        paths_by_id={key: str(target) for key in "abc"}, app_factory=factory
+    )
+    assert calls == [("a", str(target))]
+    assert report["status"] == "incomplete"
+    assert report["stopped"]["project_item_id"] == "b"
+    assert report["stopped"]["attempted"] is False
+    assert report["verified"] == [{"project_item_id": "a", "media_path": str(target)}]
+    assert report["not_attempted"] == ["b", "c"]

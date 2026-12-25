@@ -15,13 +15,15 @@ def test_skill_is_valid_and_exposes_complete_bounded_contract():
 
     text = (SKILL / "tools.yaml").read_text(encoding="utf-8")
     names = set(re.findall(r"^  - name: ([a-z0-9_]+)$", text, flags=re.MULTILINE))
-    assert len(names) == 23
+    assert len(names) == 25
     assert names == {
         "get_status",
         "inspect_project",
         "list_sequences",
         "inspect_sequence",
         "list_project_items",
+        "open_project",
+        "relink_media",
         "get_media_frame_rate",
         "list_selected_clips",
         "create_bin",
@@ -41,14 +43,14 @@ def test_skill_is_valid_and_exposes_complete_bounded_contract():
         "verify_export",
         "prepare_ae_handoff",
     }
-    assert text.count("additionalProperties: false") == 23
-    assert text.count("affinity: any") == 23
+    assert text.count("additionalProperties: false") == 25
+    assert text.count("affinity: any") == 25
 
 
 def test_every_tool_declares_consistent_mcp_annotations():
     text = (SKILL / "tools.yaml").read_text(encoding="utf-8")
     blocks = re.split(r"(?=^  - name: )", text, flags=re.MULTILINE)[1:]
-    assert len(blocks) == 23
+    assert len(blocks) == 25
     for block in blocks:
         name = re.search(r"^  - name: ([a-z0-9_]+)$", block, flags=re.MULTILINE).group(1)
         flags = re.search(
@@ -76,7 +78,7 @@ def test_skill_scripts_are_typed_entry_points_without_raw_execution():
     manifest = (SKILL / "tools.yaml").read_text(encoding="utf-8")
     combined = ""
     sources = re.findall(r"^    source_file: (.+)$", manifest, flags=re.MULTILINE)
-    assert len(sources) == 23
+    assert len(sources) == 25
     for relative_path in sources:
         source = SKILL / relative_path
         assert source.is_file()
@@ -124,7 +126,7 @@ def test_expected_project_guards_declared_for_write_tools_only():
         else:
             write_tools.append(name)
             assert has_guid and has_path, f"write tool {name} must declare both expected guards"
-    assert len(write_tools) == 14
+    assert len(write_tools) == 16
     assert len(read_tools) == 9
 
 

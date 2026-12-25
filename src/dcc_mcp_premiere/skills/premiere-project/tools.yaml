@@ -555,3 +555,47 @@ tools:
     affinity: any
     timeout_hint_secs: 60
     source_file: scripts/prepare_ae_handoff.py
+  - name: open_project
+    description: Open one allowlisted project with native dialogs suppressed and report offline media.
+    input_schema:
+      type: object
+      required: [path]
+      properties:
+        expected_project_guid: {type: string, minLength: 1, maxLength: 256, description: "Refuse (changing nothing) unless the active project has this guid (from inspect_project)."}
+        expected_project_path: {type: string, minLength: 1, maxLength: 4096, description: "Refuse (changing nothing) unless the active project is this .prproj."}
+        path: {type: string, minLength: 1, maxLength: 4096}
+      additionalProperties: false
+    annotations:
+      read_only_hint: false
+      destructive_hint: false
+      idempotent_hint: false
+      open_world_hint: false
+    read_only: false
+    destructive: false
+    idempotent: false
+    execution: sync
+    affinity: any
+    timeout_hint_secs: 120
+    source_file: scripts/open_project.py
+  - name: relink_media
+    description: Relink offline clips using exact item-ID paths or unique original filenames under one directory.
+    input_schema:
+      type: object
+      properties:
+        expected_project_guid: {type: string, minLength: 1, maxLength: 256, description: "Refuse (changing nothing) unless the active project has this guid (from inspect_project)."}
+        expected_project_path: {type: string, minLength: 1, maxLength: 4096, description: "Refuse (changing nothing) unless the active project is this .prproj."}
+        paths_by_id: {type: object, minProperties: 1, maxProperties: 100, additionalProperties: {type: string, minLength: 1, maxLength: 4096}, description: "Exact project item IDs mapped to replacement file paths; cannot be combined with search_dir."}
+        search_dir: {type: string, minLength: 1, maxLength: 4096, description: "Find offline media by unique original filename in this input root directory; cannot be combined with paths_by_id."}
+      additionalProperties: false
+    annotations:
+      read_only_hint: false
+      destructive_hint: true
+      idempotent_hint: false
+      open_world_hint: false
+    read_only: false
+    destructive: true
+    idempotent: false
+    execution: sync
+    affinity: any
+    timeout_hint_secs: 120
+    source_file: scripts/relink_media.py
