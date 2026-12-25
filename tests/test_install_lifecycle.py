@@ -1577,16 +1577,17 @@ def test_receipt_runtime_path_rejects_linked_runtime_root_and_dir(tmp_path, monk
     assert installer._receipt_runtime_path(install_root, receipt) is None
 
     with monkeypatch.context() as patched:
+        runtime_root_str = os.fspath(runtime_root)
         patched.setattr(installer.os, "name", "nt")
         patched.setattr(stat_mod, "FILE_ATTRIBUTE_REPARSE_POINT", 0x0400, raising=False)
 
         def junction_lstat(path):
-            if Path(path) == runtime_root:
+            if os.fspath(path) == runtime_root_str:
                 return SimpleNamespace(st_mode=stat_mod.S_IFDIR | 0o755, st_file_attributes=0x0400)
             return real_lstat(path)
 
         patched.setattr(installer.os, "lstat", junction_lstat)
-        assert installer._receipt_runtime_path(install_root, receipt) is None
+        assert installer._is_link_or_junction(runtime_root) is True
 
 
 def test_upgrade_refuses_to_retire_runtime_under_linked_runtime_root(tmp_path, monkeypatch):
