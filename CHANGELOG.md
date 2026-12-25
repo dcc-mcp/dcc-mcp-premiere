@@ -2,6 +2,21 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.11.0](https://github.com/dcc-mcp/dcc-mcp-premiere/compare/v0.10.1...v0.11.0) (2026-12-25)
+
+
+### Features
+
+* expose source range and scaling for Premiere placements ([#59](https://github.com/dcc-mcp/dcc-mcp-premiere/issues/59)) ([1fa295f](https://github.com/dcc-mcp/dcc-mcp-premiere/commit/1fa295fb8a1e426b52d3731eee823253ad899b57))
+* open allowlisted projects without native dialogs ([007741c](https://github.com/dcc-mcp/dcc-mcp-premiere/commit/007741ce442ac5e6edd351d396ec3126d399b4bd))
+* open projects silently and relink offline Premiere media ([1928f19](https://github.com/dcc-mcp/dcc-mcp-premiere/commit/1928f198b4dab25cefdd53896fa7c97ab7ed43a4))
+* relink offline media and verify each replacement ([53268ec](https://github.com/dcc-mcp/dcc-mcp-premiere/commit/53268ecacd6b59c9b8318d389dc86e7417f8bfbe))
+
+
+### Bug Fixes
+
+* refuse ambiguous or stale offline media references ([4221807](https://github.com/dcc-mcp/dcc-mcp-premiere/commit/4221807fa4ee4b509db55d86d35d5b4ed7a88593))
+
 ## [0.10.1](https://github.com/dcc-mcp/dcc-mcp-premiere/compare/v0.10.0...v0.10.1) (2026-12-25)
 
 
