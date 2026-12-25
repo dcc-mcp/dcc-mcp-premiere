@@ -1546,3 +1546,126 @@ def test_cli_main_normalizes_verb_case_and_prints_json(tmp_path, monkeypatch, ca
     assert report["status"] == "planned"
     assert report["verb"] == "install"
     assert not install_root.exists()
+
+
+def test_receipt_runtime_path_rejects_linked_runtime_root_and_dir(tmp_path, monkeypatch):
+    import stat as stat_mod
+    from types import SimpleNamespace
+
+    install_root = tmp_path / "install-root"
+    runtime_root = install_root / "runtime"
+    runtime_dir = runtime_root / LEGACY_RUNTIME_DIR
+    runtime_dir.mkdir(parents=True)
+    receipt = {"runtime_path": str(runtime_dir)}
+
+    assert installer._receipt_runtime_path(install_root, receipt) == runtime_dir.resolve()
+
+    real_lstat = installer.os.lstat
+
+    def symlink_lstat(target):
+        def fake_lstat(path):
+            if Path(path) == target:
+                return SimpleNamespace(st_mode=stat_mod.S_IFLNK | 0o777, st_file_attributes=0)
+            return real_lstat(path)
+
+        return fake_lstat
+
+    monkeypatch.setattr(installer.os, "lstat", symlink_lstat(runtime_root))
+    assert installer._receipt_runtime_path(install_root, receipt) is None
+
+    monkeypatch.setattr(installer.os, "lstat", symlink_lstat(runtime_dir))
+    assert installer._receipt_runtime_path(install_root, receipt) is None
+
+    with monkeypatch.context() as patched:
+        patched.setattr(installer.os, "name", "nt")
+        patched.setattr(stat_mod, "FILE_ATTRIBUTE_REPARSE_POINT", 0x0400, raising=False)
+
+        def junction_lstat(path):
+            if Path(path) == runtime_root:
+                return SimpleNamespace(st_mode=stat_mod.S_IFDIR | 0o755, st_file_attributes=0x0400)
+            return real_lstat(path)
+
+        patched.setattr(installer.os, "lstat", junction_lstat)
+        assert installer._receipt_runtime_path(install_root, receipt) is None
+
+
+def test_upgrade_refuses_to_retire_runtime_under_linked_runtime_root(tmp_path, monkeypatch):
+    import stat as stat_mod
+    from types import SimpleNamespace
+
+    install_root, _host, common = _prepared_installation(tmp_path, monkeypatch)
+    legacy, _legacy_cli = _mark_012_runtime_as_receipted(install_root, monkeypatch)
+    _stub_new_runtime_download(monkeypatch)
+    runtime_root = install_root / "runtime"
+    real_lstat = installer.os.lstat
+
+    def linked_runtime_lstat(path):
+        if Path(path) == runtime_root:
+            return SimpleNamespace(st_mode=stat_mod.S_IFLNK | 0o777, st_file_attributes=0)
+        return real_lstat(path)
+
+    monkeypatch.setattr(installer.os, "lstat", linked_runtime_lstat)
+
+    report, code, _ = installer.run(["upgrade", *common, "--yes"])
+
+    assert code == 10
+    assert report["verify"]["failure_stage"] == "partial"
+    assert legacy.is_dir()
+
+
+@pytest.mark.parametrize(
+    ("requires_restart", "expected_code", "expected_status", "expected_step_status"),
+    [
+        (False, 0, "ok", "warning"),
+        (True, 50, "requires_restart", "requires_restart"),
+    ],
+)
+def test_post_commit_retired_backup_cleanup_failure_reports_warning(
+    tmp_path,
+    monkeypatch,
+    requires_restart,
+    expected_code,
+    expected_status,
+    expected_step_status,
+):
+    install_root, _host, common = _prepared_installation(tmp_path, monkeypatch)
+    _legacy, _legacy_cli = _mark_012_runtime_as_receipted(install_root, monkeypatch)
+    _stub_new_runtime_download(monkeypatch)
+    real_remove = installer.safe_remove_tree
+    leftover_paths = []
+
+    def fail_backup_remove(path):
+        candidate = Path(path)
+        if candidate.name.startswith(f".{LEGACY_RUNTIME_DIR}.") and candidate.name.endswith(
+            ".backup"
+        ):
+            leftover_paths.append(candidate)
+            return {
+                "success": False,
+                "requires_restart": requires_restart,
+                "message": "Premiere holds a lock" if requires_restart else "Backup cleanup failed",
+            }
+        return real_remove(path)
+
+    monkeypatch.setattr(installer, "safe_remove_tree", fail_backup_remove)
+
+    report, code, _ = installer.run(["upgrade", *common, "--yes"])
+
+    assert code == expected_code
+    assert report["status"] == expected_status
+    assert len(leftover_paths) == 1
+    assert leftover_paths[0].is_dir()
+    receipt = json.loads(installer.receipt_path(install_root).read_text(encoding="utf-8"))
+    assert Path(receipt["runtime_path"]).resolve() == installer.runtime_path(install_root).resolve()
+    assert report["warnings"] == [
+        {
+            "stage": "cleanup",
+            "path": str(leftover_paths[0]),
+            "message": "Premiere holds a lock" if requires_restart else "Backup cleanup failed",
+            "requires_restart": requires_restart,
+        }
+    ]
+    cleanup_steps = [step for step in report["steps"] if step["id"] == "cleanup"]
+    assert len(cleanup_steps) == 1
+    assert cleanup_steps[0]["status"] == expected_step_status
+    assert str(leftover_paths[0]) in cleanup_steps[0]["message"]

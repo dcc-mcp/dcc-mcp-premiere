@@ -107,18 +107,39 @@ def runtime_path(root: Optional[Path] = None) -> Path:
     return (root or _data_root()) / "runtime" / f"adobepy-{ADOBEPY_RUNTIME_VERSION}-windows-x64"
 
 
+def _is_link_or_junction(path: Path) -> bool:
+    """Return True if path is a symbolic link or Windows reparse point (junction)."""
+    try:
+        st = os.lstat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    except OSError:
+        return True
+    if stat.S_ISLNK(st.st_mode):
+        return True
+    reparse = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0)
+    return bool(os.name == "nt" and reparse and (getattr(st, "st_file_attributes", 0) & reparse))
+
+
 def _receipt_runtime_path(root: Path, receipt: dict[str, Any]) -> Optional[Path]:
     """Return a receipted runtime only when it is a runtime directory of this install root."""
     value = receipt.get("runtime_path")
     if not isinstance(value, str) or not value:
         return None
+    runtime_dir = root / "runtime"
+    candidate = Path(value)
+    if _is_link_or_junction(runtime_dir) or _is_link_or_junction(candidate):
+        return None
     try:
-        resolved = Path(value).resolve()
+        expected_parent = runtime_dir.resolve()
+        resolved = candidate.resolve()
     except (OSError, RuntimeError):
         return None
-    if resolved.parent != (root / "runtime").resolve():
+    if resolved.parent != expected_parent:
         return None
     if _RUNTIME_DIRECTORY_NAME.fullmatch(resolved.name) is None:
+        return None
+    if _is_link_or_junction(runtime_dir / resolved.name):
         return None
     return resolved
 
@@ -741,6 +762,9 @@ def _execute_install(report: dict[str, Any], timeout: float) -> tuple[dict[str, 
         and not previous_runtime_owned
     ):
         cli = None
+    committed = False
+    cleanup_warnings: list[dict[str, Any]] = []
+    cleanup_requires_restart = False
     try:
         if cli is None:
             archive = transaction / "adobepy-runtime.zip"
@@ -888,34 +912,73 @@ def _execute_install(report: dict[str, Any], timeout: float) -> tuple[dict[str, 
                 else INSTALL_EXIT_INSTALL
             )
             raise InstallFailure(code, "install", f"Install rolled back: {exc}") from exc
+        committed = True
         for swap in swaps:
             backup = swap["backup"]
             if backup is not None and backup.exists():
                 removed = safe_remove_tree(backup)
                 if not removed.get("success"):
+                    requires_restart = bool(removed.get("requires_restart"))
+                    cleanup_requires_restart = cleanup_requires_restart or requires_restart
+                    cleanup_warnings.append(
+                        {
+                            "stage": "cleanup",
+                            "path": str(backup),
+                            "message": removed.get("message", "Backup cleanup failed"),
+                            "requires_restart": requires_restart,
+                        }
+                    )
+    finally:
+        if transaction.exists():
+            removed = safe_remove_tree(transaction)
+            if not removed.get("success") and sys.exc_info()[0] is None:
+                if committed:
+                    requires_restart = bool(removed.get("requires_restart"))
+                    cleanup_requires_restart = cleanup_requires_restart or requires_restart
+                    cleanup_warnings.append(
+                        {
+                            "stage": "cleanup",
+                            "path": str(transaction),
+                            "message": removed.get("message", "Transaction cleanup failed"),
+                            "requires_restart": requires_restart,
+                        }
+                    )
+                else:
                     code = (
                         INSTALL_EXIT_REQUIRES_RESTART
                         if removed.get("requires_restart")
                         else INSTALL_EXIT_INSTALL
                     )
                     raise InstallFailure(
-                        code, "cleanup", removed.get("message", "Backup cleanup failed")
+                        code, "cleanup", removed.get("message", "Transaction cleanup failed")
                     )
-    finally:
-        if transaction.exists():
-            removed = safe_remove_tree(transaction)
-            if not removed.get("success") and sys.exc_info()[0] is None:
-                code = (
-                    INSTALL_EXIT_REQUIRES_RESTART
-                    if removed.get("requires_restart")
-                    else INSTALL_EXIT_INSTALL
-                )
-                raise InstallFailure(
-                    code, "cleanup", removed.get("message", "Transaction cleanup failed")
-                )
 
     report["steps"][-1] = {"id": report["verb"], "status": "ok", "previous_state": state}
+    if cleanup_warnings:
+        report["warnings"] = cleanup_warnings
+        report["steps"].extend(
+            {
+                "id": "cleanup",
+                "status": "requires_restart" if warning["requires_restart"] else "warning",
+                "message": f"{warning['message']} ({warning['path']})",
+            }
+            for warning in cleanup_warnings
+        )
     report["verify"] = verify_install(report, timeout)
+    if cleanup_requires_restart:
+        report["status"] = "requires_restart"
+        report["next_steps"] = [
+            {
+                "id": "restart-premiere-and-remove-leftover",
+                "description": (
+                    "Restart Adobe Premiere Pro, then remove leftover backup directories "
+                    "reported in warnings."
+                ),
+                "command": ["dcc-mcp-premiere", "status", "--json"],
+                "why": cleanup_warnings[0]["message"],
+            }
+        ]
+        return report, INSTALL_EXIT_REQUIRES_RESTART
     if report["verify"]["directly_usable"]:
         report["status"] = "ok"
         report["next_steps"] = []
