@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import math
 from collections import Counter
 from typing import Any, NamedTuple
 
 from adobe.core.errors import CapabilityError
 from adobe.premiere import Premiere
+from adobe.premiere.session import ClipProxy
 
 from . import operations as ops
 from .operations import PremiereOperationError
@@ -60,10 +62,23 @@ def _sequence(project, identifier):
     return value
 
 
+def _playback(clip):
+    speed = clip.speed
+    if (
+        type(speed) not in (int, float)
+        or not math.isfinite(speed)
+        or not isinstance(clip.speed_reversed, bool)
+    ):
+        return None
+    return speed, clip.speed_reversed
+
+
 class _Timeline:
     """Read each involved track once, then compare its complete expected contents once."""
 
-    def __init__(self):
+    def __init__(self, app):
+        self.app = app
+        self.copies = {}
         self.groups = {}
         self.tracks = {}
         self.before = {}
@@ -93,9 +108,29 @@ class _Timeline:
         return key
 
     def read(self, key):
-        clips = self.tracks[key].clips
-        if len(clips) > ops.MAX_CLIPS:
+        # TrackProxy.clips treats a missing RPC result as an empty track. For an
+        # edit, only an actual array can establish free space or confirm removal.
+        sequence_id, kind, index = key
+        track = self.tracks[key]
+        track_key = track.id if track.id is not None else index
+        rows = self.app.invoke("track", "getClips", sequence_id, kind, track_key)
+        if not isinstance(rows, list):
+            raise PremiereOperationError("Expected a clip array from the requested track")
+        if len(rows) > ops.MAX_CLIPS:
             raise PremiereOperationError("Track exceeds the clip scan limit")
+        clips = []
+        for row in rows:
+            if (
+                not isinstance(row, dict)
+                or row.get("sequenceId", row.get("sequence_id")) != sequence_id
+            ):
+                raise PremiereOperationError("Missing or mismatched clip sequence identity")
+            clip = ClipProxy(row)
+            if clip.id_source == "derived":
+                prefix, _, position = str(clip.id).rpartition("/")
+                if prefix != f"{sequence_id}/{kind}/{index}" or not position.isdecimal():
+                    raise PremiereOperationError("Clip locator does not match the requested track")
+            clips.append(clip)
         identities = [_id(clip.id, "clip id") for clip in clips]
         if len(set(identities)) != len(identities):
             raise PremiereOperationError("Ambiguous clip IDs on the requested track")
@@ -131,6 +166,12 @@ class _Timeline:
                 actual.get(identity) != span for identity, span in self.native[key].items()
             ):
                 raise ValueError(f"Unexpected clip ranges on {key[1]} track {key[2]}")
+            # The overlap guard and range counts identify each new copy uniquely.
+            for clip, state in observed:
+                if (key, state) in self.copies:
+                    playback = self.copies[key, state]
+                    if playback is None or _playback(clip) != playback:
+                        raise ValueError("Could not confirm the copied clip's speed and direction")
 
 
 def _trim(clip, old, frame, values):
@@ -230,7 +271,7 @@ def _edit(
         raise PremiereOperationError("A saved project with a GUID and path is required")
     sequence = _sequence(project, refs[0].get("sequence_id"))
     target = sequence if target_sequence is None else _sequence(project, target_sequence)
-    timeline = _Timeline()
+    timeline = _Timeline(app)
     selected = [timeline.resolve(sequence, ref) for ref in refs]
     if len({clip.id for _, clip, _ in selected}) != len(selected):
         raise PremiereOperationError("Duplicate clip selection")
@@ -271,6 +312,7 @@ def _edit(
             else:
                 track = destinations[kind]
                 dest = timeline.track(target, kind, index if track is None else track)
+                timeline.copies[dest, new] = _playback(clip)
                 edit = {
                     "op": "clone",
                     "clip": clip,

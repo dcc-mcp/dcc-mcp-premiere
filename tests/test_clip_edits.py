@@ -29,6 +29,8 @@ def clip_on(lane, start=1, end=5):
         "idSource": "derived",
         "sequenceId": seq,
         "projectItemId": "item-1",
+        "speed": 1.0,
+        "speedReversed": False,
         "start": ticks(start),
         "end": ticks(end),
         "inPoint": ticks(0),
@@ -341,3 +343,110 @@ def test_copy_preserves_native_identity_and_supports_negative_offset(broker):
     ref = broker.tool("inspect_sequence", sequence="seq1")["context"]["video_tracks"][0]["clips"][0]
     (edit,) = verified(broker, "copy_clip", clip=ref, start=1)
     assert edit["clip"]["idSource"] == "native" and edit["timeOffset"] == ticks(-5)
+
+
+@pytest.mark.parametrize(
+    "reverse,track,field,value",
+    [
+        (False, "video", None, None),
+        (True, "video", None, None),
+        (False, "video", "speed", 1.0),
+        (False, "video", "speed", float("nan")),
+        (False, "video", "speedReversed", 0),
+        (False, "video", "speed", 1.855957),
+        (False, "video", "speedReversed", True),
+        (True, "video", "speedReversed", False),
+        (False, "video", "speed", None),
+        (False, "video", "speedReversed", None),
+        (False, "audio", "speed", 1.0),
+        (False, "audio", "speedReversed", False),
+        (False, "video", "shift_both", 1),
+    ],
+)
+def test_copy_checks_playback_for_each_selected_clip(broker, reverse, track, field, value):
+    # Four timeline seconds at 1.855956x span [1, 8.423824) in the source.
+    audio_target = ("seq2", "audio", 1)
+    for src, dst, backwards in ((VIDEO, TARGET, reverse), (AUDIO, audio_target, not reverse)):
+        playback = dict(
+            inPoint=ticks(1),
+            outPoint={"ticks": "2139786077184"},
+            speed=1.855956,
+            speedReversed=backwards,
+        )
+        broker.before[src][0].update(playback)
+        broker.after[dst] = [dict(clip_on(dst, 6, 10), **playback)]
+    broker.reply.update(operations=2, actionCount=2)
+    inspected = broker.tool("inspect_sequence", sequence="seq1")["context"]
+    args = dict(
+        clip=inspected["video_tracks"][0]["clips"][0],
+        linked_clips=[inspected["audio_tracks"][1]["clips"][0]],
+        start=6,
+        target_sequence="seq2",
+        video_track=1,
+    )
+    if field is None:
+        verified(broker, "copy_clip", **args)
+        return
+
+    lane = TARGET if track == "video" else audio_target
+    copy = broker.after[lane][0]
+    if field == "shift_both":
+        for key in ("inPoint", "outPoint"):
+            copy[key] = {"ticks": str(int(copy[key]["ticks"]) + value)}
+    elif value is None:
+        del copy[field]
+    else:
+        copy[field] = value
+    result = broker.tool("copy_clip", **args)
+    assert not result["success"] and len(broker.edits) == 1
+    assert result["context"]["outcome"] == "committed_unverified"
+    assert result["context"]["host_result"] == broker.reply
+    assert "do not retry" in result["prompt"].lower()
+    assert broker.reads[lane] == 1
+    assert all(count == 1 for count in broker.reads.values())
+
+
+@pytest.mark.parametrize("payload", [None, {}, False, ""])
+def test_invalid_destination_is_not_an_empty_track(broker, payload):
+    broker.before[TARGET] = payload
+    rejected(broker, "copy_clip", clip=broker.video, start=6, target_sequence="seq2", video_track=1)
+
+
+@pytest.mark.parametrize("payload", [None, {}, False, ""])
+def test_invalid_readback_cannot_prove_deletion(broker, payload):
+    broker.after[VIDEO] = payload
+    result = broker.tool("remove_clips", clips=[broker.video])
+    assert not result["success"] and len(broker.edits) == 1
+    assert result["context"]["outcome"] == "committed_unverified"
+    assert result["context"]["host_result"] == broker.reply
+    assert broker.reads == {VIDEO: 1}
+
+
+@pytest.mark.parametrize(
+    "wrong", [{"sequenceId": "seq1"}, {"id": "seq1/video/1/0"}, {"id": "seq2/video/0/0"}]
+)
+def test_copy_checks_the_returned_target_scope(broker, wrong):
+    broker.after[TARGET] = [{**clip_on(TARGET, 6, 10), **wrong}]
+    result = broker.tool(
+        "copy_clip", clip=broker.video, start=6, target_sequence="seq2", video_track=1
+    )
+    assert not result["success"] and len(broker.edits) == 1
+    assert result["context"]["outcome"] == "committed_unverified"
+    assert result["context"]["host_result"] == broker.reply
+    assert broker.reads[TARGET] == 1
+
+
+def test_wrong_sequence_in_source_response_rejects_before_dispatch(broker):
+    broker.before[VIDEO][0]["sequenceId"] = "seq2"
+    rejected(broker, "move_clip", clip=broker.video, start=6)
+
+
+@pytest.mark.parametrize("field", ["speed", "speedReversed"])
+def test_copy_does_not_infer_missing_source_playback(broker, field):
+    del broker.before[VIDEO][0][field]
+    broker.after[TARGET] = [clip_on(TARGET, 6, 10)]
+    result = broker.tool(
+        "copy_clip", clip=broker.video, start=6, target_sequence="seq2", video_track=1
+    )
+    assert not result["success"] and len(broker.edits) == 1
+    assert result["context"]["outcome"] == "committed_unverified"
