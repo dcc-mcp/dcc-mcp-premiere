@@ -159,6 +159,10 @@ Project and timeline authoring:
 - `create_configured_sequence`
 - `insert_project_item`
 - `overwrite_project_item`
+- `set_clip_range`
+- `move_clip`
+- `copy_clip`
+- `remove_clips`
 - `build_timeline_from_sidecar`
 - `create_marker`
 
@@ -180,6 +184,11 @@ For a partial insert/overwrite, pass `source_in` / `source_out` in source
 seconds, optionally with `scale_to_frame_size`. These options snap placement
 to the sequence's frame grid and require **two undo steps** in Premiere.
 Check `host_result` and the independent placement `readback` before retrying.
+
+To edit existing clips, pass complete clip snapshots from `inspect_sequence`.
+Select audio explicitly. Each edit uses one transaction and checks the affected
+tracks. If the outcome is `unknown` or `committed_unverified`, inspect the
+timeline before taking further action.
 
 ### Timeline workflow and After Effects handoff
 
