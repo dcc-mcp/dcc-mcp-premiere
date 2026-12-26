@@ -288,7 +288,7 @@ def test_install_dry_run_is_non_mutating_and_reports_complete_plan(tmp_path, mon
     assert report["premiere_version"] == "25.6.0"
     assert report["uxp_manifest_version"] == 5
     assert report["uxp_min_version"] == "25.6.0"
-    assert report["adobepy_runtime_version"] == "0.17.0"
+    assert report["adobepy_runtime_version"] == "0.18.0"
     assert report["token_configured"] is True
     assert report["next_steps"][0]["command"][-2:] == ["--json", "--yes"]
     assert not install_root.exists()
@@ -961,14 +961,15 @@ def _prepared_installation(tmp_path, monkeypatch):
     return install_root, host, common
 
 
-def _mark_012_runtime_as_receipted(install_root, monkeypatch):
-    """Create a receipt for an installed adapter that still owns adobepy 0.12.0."""
-    runtime = install_root / "runtime" / LEGACY_RUNTIME_DIR
+def _mark_legacy_runtime_as_receipted(install_root, monkeypatch, version="0.12.0"):
+    """Create a receipt for an installed adapter that still owns a previous runtime."""
+    runtime = install_root / "runtime" / f"adobepy-{version}-windows-x64"
     cli = runtime / "bin" / "adobepy.exe"
     cli.parent.mkdir(parents=True)
-    cli.write_bytes(b"legacy 0.12.0 runtime")
+    cli.write_bytes(f"legacy {version} runtime".encode())
     (runtime / "package-manifest.json").write_text(
-        '{"name":"adobepy","version":"0.12.0","runtime":"windows-x64"}', encoding="utf-8"
+        json.dumps({"name": "adobepy", "version": version, "runtime": "windows-x64"}),
+        encoding="utf-8",
     )
     runtime_files = installer._file_manifest(runtime)
     receipt_file = installer.receipt_path(install_root)
@@ -996,16 +997,17 @@ def _stub_new_runtime_download(monkeypatch):
         runtime = destination / "staged-runtime"
         cli = runtime / "bin" / "adobepy.exe"
         cli.parent.mkdir(parents=True)
-        cli.write_bytes(b"new 0.17.0 runtime")
+        cli.write_bytes(b"new 0.18.0 runtime")
         return runtime, cli
 
     monkeypatch.setattr(installer, "_download_runtime", download)
     monkeypatch.setattr(installer, "_extract_runtime", extract)
 
 
-def test_legacy_012_runtime_receipt_upgrades_to_current(tmp_path, monkeypatch):
+@pytest.mark.parametrize("version", ["0.12.0", "0.17.0"])
+def test_legacy_runtime_receipt_upgrades_to_current(tmp_path, monkeypatch, version):
     install_root, _host, common = _prepared_installation(tmp_path, monkeypatch)
-    legacy, legacy_cli = _mark_012_runtime_as_receipted(install_root, monkeypatch)
+    legacy, legacy_cli = _mark_legacy_runtime_as_receipted(install_root, monkeypatch, version)
     old_receipt = json.loads(installer.receipt_path(install_root).read_text(encoding="utf-8"))
 
     assert old_receipt["runtime_path"] == str(legacy)
@@ -1031,7 +1033,7 @@ def test_legacy_012_runtime_receipt_upgrades_to_current(tmp_path, monkeypatch):
 
 def test_upgrade_retires_receipted_legacy_runtime_with_a_missing_file(tmp_path, monkeypatch):
     install_root, _host, common = _prepared_installation(tmp_path, monkeypatch)
-    legacy, legacy_cli = _mark_012_runtime_as_receipted(install_root, monkeypatch)
+    legacy, legacy_cli = _mark_legacy_runtime_as_receipted(install_root, monkeypatch)
     missing = legacy / "package-manifest.json"
     missing.unlink()
     assert legacy_cli.is_file()
@@ -1045,7 +1047,7 @@ def test_upgrade_retires_receipted_legacy_runtime_with_a_missing_file(tmp_path, 
     assert not legacy.exists()
     assert not missing.exists()
     target = installer.runtime_path(install_root)
-    assert (target / "bin" / "adobepy.exe").read_bytes() == b"new 0.17.0 runtime"
+    assert (target / "bin" / "adobepy.exe").read_bytes() == b"new 0.18.0 runtime"
     receipt = json.loads(installer.receipt_path(install_root).read_text(encoding="utf-8"))
     assert receipt["runtime_owned"] is True
     assert Path(receipt["runtime_path"]) == target
@@ -1054,7 +1056,7 @@ def test_upgrade_retires_receipted_legacy_runtime_with_a_missing_file(tmp_path, 
 
 def test_modified_legacy_012_runtime_keeps_protection(tmp_path, monkeypatch):
     install_root, _host, common = _prepared_installation(tmp_path, monkeypatch)
-    legacy, legacy_cli = _mark_012_runtime_as_receipted(install_root, monkeypatch)
+    legacy, legacy_cli = _mark_legacy_runtime_as_receipted(install_root, monkeypatch)
     legacy_cli.write_bytes(b"tampered legacy runtime")
 
     assert installer._installation_state(install_root) == "repair"
@@ -1070,7 +1072,7 @@ def test_modified_legacy_012_runtime_keeps_protection(tmp_path, monkeypatch):
 
 def test_legacy_upgrade_refuses_existing_unknown_new_runtime_directory(tmp_path, monkeypatch):
     install_root, _host, common = _prepared_installation(tmp_path, monkeypatch)
-    legacy, _legacy_cli = _mark_012_runtime_as_receipted(install_root, monkeypatch)
+    legacy, _legacy_cli = _mark_legacy_runtime_as_receipted(install_root, monkeypatch)
     new_runtime = installer.runtime_path(install_root)
     new_runtime.mkdir(parents=True)
     sentinel = new_runtime / "unknown-operator-file.txt"
@@ -1089,9 +1091,10 @@ def test_legacy_upgrade_refuses_existing_unknown_new_runtime_directory(tmp_path,
     assert not (new_runtime / "bin").exists()
 
 
-def test_failed_legacy_upgrade_restores_the_012_install(tmp_path, monkeypatch):
+@pytest.mark.parametrize("version", ["0.12.0", "0.17.0"])
+def test_failed_legacy_upgrade_restores_the_install(tmp_path, monkeypatch, version):
     install_root, _host, common = _prepared_installation(tmp_path, monkeypatch)
-    legacy, legacy_cli = _mark_012_runtime_as_receipted(install_root, monkeypatch)
+    legacy, legacy_cli = _mark_legacy_runtime_as_receipted(install_root, monkeypatch, version)
     old_receipt = installer.receipt_path(install_root).read_bytes()
     old_plugin_manifest = (installer.plugin_path(install_root) / "manifest.json").read_bytes()
     _stub_new_runtime_download(monkeypatch)
@@ -1108,7 +1111,7 @@ def test_failed_legacy_upgrade_restores_the_012_install(tmp_path, monkeypatch):
     assert code == 30
     assert report["verify"]["failure_stage"] == "install"
     assert installer.receipt_path(install_root).read_bytes() == old_receipt
-    assert legacy.is_dir() and legacy_cli.is_file()
+    assert legacy_cli.read_bytes() == f"legacy {version} runtime".encode()
     assert (
         installer.plugin_path(install_root) / "manifest.json"
     ).read_bytes() == old_plugin_manifest
@@ -1118,7 +1121,7 @@ def test_failed_legacy_upgrade_restores_the_012_install(tmp_path, monkeypatch):
 
 def test_uninstall_removes_a_valid_legacy_012_runtime(tmp_path, monkeypatch):
     install_root, _host, common = _prepared_installation(tmp_path, monkeypatch)
-    legacy, _legacy_cli = _mark_012_runtime_as_receipted(install_root, monkeypatch)
+    legacy, _legacy_cli = _mark_legacy_runtime_as_receipted(install_root, monkeypatch)
 
     report, code, _ = installer.run(["uninstall", *common, "--yes"])
 
@@ -1131,7 +1134,7 @@ def test_uninstall_removes_a_valid_legacy_012_runtime(tmp_path, monkeypatch):
 
 def test_receipt_runtime_path_outside_runtime_root_is_rejected(tmp_path, monkeypatch):
     install_root, _host, common = _prepared_installation(tmp_path, monkeypatch)
-    legacy, _legacy_cli = _mark_012_runtime_as_receipted(install_root, monkeypatch)
+    legacy, _legacy_cli = _mark_legacy_runtime_as_receipted(install_root, monkeypatch)
     receipt_file = installer.receipt_path(install_root)
     receipt = json.loads(receipt_file.read_text(encoding="utf-8"))
     receipt["runtime_path"] = str(tmp_path / "outside-runtime")
@@ -1152,7 +1155,7 @@ def test_repair_state_cannot_bypass_unknown_runtime_target_guard(
     tmp_path, monkeypatch, repair_cause
 ):
     install_root, _host, common = _prepared_installation(tmp_path, monkeypatch)
-    legacy, legacy_cli = _mark_012_runtime_as_receipted(install_root, monkeypatch)
+    legacy, legacy_cli = _mark_legacy_runtime_as_receipted(install_root, monkeypatch)
     plugin = installer.plugin_path(install_root)
     if repair_cause == "old_runtime_modified":
         legacy_cli.write_bytes(b"tampered legacy runtime")
@@ -1224,7 +1227,7 @@ def test_upgrade_repairs_receipted_runtime_with_a_missing_file(tmp_path, monkeyp
 
 def test_runtime_target_added_during_staging_is_refused(tmp_path, monkeypatch):
     install_root, _host, common = _prepared_installation(tmp_path, monkeypatch)
-    legacy, _legacy_cli = _mark_012_runtime_as_receipted(install_root, monkeypatch)
+    legacy, _legacy_cli = _mark_legacy_runtime_as_receipted(install_root, monkeypatch)
     _stub_new_runtime_download(monkeypatch)
     old_receipt = installer.receipt_path(install_root).read_bytes()
     old_plugin = (installer.plugin_path(install_root) / "manifest.json").read_bytes()
@@ -1251,7 +1254,7 @@ def test_runtime_target_added_during_staging_is_refused(tmp_path, monkeypatch):
 
 def test_legacy_runtime_added_during_staging_is_refused(tmp_path, monkeypatch):
     install_root, _host, common = _prepared_installation(tmp_path, monkeypatch)
-    legacy, legacy_cli = _mark_012_runtime_as_receipted(install_root, monkeypatch)
+    legacy, legacy_cli = _mark_legacy_runtime_as_receipted(install_root, monkeypatch)
     _stub_new_runtime_download(monkeypatch)
     old_receipt = installer.receipt_path(install_root).read_bytes()
     old_plugin = (installer.plugin_path(install_root) / "manifest.json").read_bytes()
@@ -1326,7 +1329,7 @@ def test_runtime_target_regular_file_is_rejected_without_changes(tmp_path, monke
         _mark_runtime_as_receipted(install_root, monkeypatch)
         legacy = None
     else:
-        legacy, _legacy_cli = _mark_012_runtime_as_receipted(install_root, monkeypatch)
+        legacy, _legacy_cli = _mark_legacy_runtime_as_receipted(install_root, monkeypatch)
     target = installer.runtime_path(install_root)
     if target.exists():
         removed = installer.safe_remove_tree(target)
@@ -1351,7 +1354,7 @@ def test_runtime_target_regular_file_is_rejected_without_changes(tmp_path, monke
 
 def test_target_file_before_first_snapshot_is_refused(tmp_path, monkeypatch):
     install_root, _host, common = _prepared_installation(tmp_path, monkeypatch)
-    legacy, _legacy_cli = _mark_012_runtime_as_receipted(install_root, monkeypatch)
+    legacy, _legacy_cli = _mark_legacy_runtime_as_receipted(install_root, monkeypatch)
     _stub_new_runtime_download(monkeypatch)
     target = installer.runtime_path(install_root)
     added = target / "appeared-before-first-snapshot.txt"
@@ -1383,7 +1386,7 @@ def test_target_file_before_first_snapshot_is_refused(tmp_path, monkeypatch):
 
 def test_legacy_runtime_file_before_first_snapshot_is_refused(tmp_path, monkeypatch):
     install_root, _host, common = _prepared_installation(tmp_path, monkeypatch)
-    legacy, legacy_cli = _mark_012_runtime_as_receipted(install_root, monkeypatch)
+    legacy, legacy_cli = _mark_legacy_runtime_as_receipted(install_root, monkeypatch)
     _stub_new_runtime_download(monkeypatch)
     added = legacy / "appeared-before-first-snapshot.txt"
     original_snapshot = installer._runtime_directory_snapshot
@@ -1414,7 +1417,7 @@ def test_legacy_runtime_file_before_first_snapshot_is_refused(tmp_path, monkeypa
 
 def test_target_file_after_final_snapshot_before_swap_rolls_back(tmp_path, monkeypatch):
     install_root, _host, common = _prepared_installation(tmp_path, monkeypatch)
-    legacy, legacy_cli = _mark_012_runtime_as_receipted(install_root, monkeypatch)
+    legacy, legacy_cli = _mark_legacy_runtime_as_receipted(install_root, monkeypatch)
     _stub_new_runtime_download(monkeypatch)
     target = installer.runtime_path(install_root)
     added = target / "appeared-after-final-snapshot.txt"
@@ -1484,7 +1487,7 @@ def test_reused_runtime_receipt_does_not_claim_file_added_during_plugin_switch(
 
 def test_staged_runtime_receipt_does_not_claim_file_added_after_swap(tmp_path, monkeypatch):
     install_root, _host, common = _prepared_installation(tmp_path, monkeypatch)
-    _legacy, _legacy_cli = _mark_012_runtime_as_receipted(install_root, monkeypatch)
+    _legacy, _legacy_cli = _mark_legacy_runtime_as_receipted(install_root, monkeypatch)
     _stub_new_runtime_download(monkeypatch)
     target = installer.runtime_path(install_root)
     user_note = target / "user-note.txt"
@@ -1583,7 +1586,7 @@ def test_bridge_stage_pins_subprocess_cwd_to_cli_parent_ignoring_caller_checkout
     old_main_js = b"legacy 0.12 bridge sentinel"
     (old_bridge / "dist" / "main.js").write_bytes(old_main_js)
 
-    runtime_root = tmp_path / "adobepy-0.17.0-windows-x64"
+    runtime_root = tmp_path / "adobepy-0.18.0-windows-x64"
     cli = runtime_root / "bin" / "adobepy.exe"
     cli.parent.mkdir(parents=True)
     cli.write_bytes(b"managed cli")
@@ -1846,7 +1849,7 @@ def test_upgrade_refuses_to_retire_runtime_under_linked_runtime_root(tmp_path, m
     from types import SimpleNamespace
 
     install_root, _host, common = _prepared_installation(tmp_path, monkeypatch)
-    legacy, _legacy_cli = _mark_012_runtime_as_receipted(install_root, monkeypatch)
+    legacy, _legacy_cli = _mark_legacy_runtime_as_receipted(install_root, monkeypatch)
     _stub_new_runtime_download(monkeypatch)
     runtime_root = install_root / "runtime"
     real_lstat = installer.os.lstat
@@ -1881,7 +1884,7 @@ def test_post_commit_retired_backup_cleanup_failure_reports_warning(
     expected_step_status,
 ):
     install_root, _host, common = _prepared_installation(tmp_path, monkeypatch)
-    _legacy, _legacy_cli = _mark_012_runtime_as_receipted(install_root, monkeypatch)
+    _legacy, _legacy_cli = _mark_legacy_runtime_as_receipted(install_root, monkeypatch)
     _stub_new_runtime_download(monkeypatch)
     real_remove = installer.safe_remove_tree
     leftover_paths = []
