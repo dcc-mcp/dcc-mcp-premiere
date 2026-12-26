@@ -119,7 +119,7 @@ class _Timeline:
         if len(rows) > ops.MAX_CLIPS:
             raise PremiereOperationError("Track exceeds the clip scan limit")
         clips = []
-        for row in rows:
+        for position, row in enumerate(rows):
             if (
                 not isinstance(row, dict)
                 or row.get("sequenceId", row.get("sequence_id")) != sequence_id
@@ -127,9 +127,12 @@ class _Timeline:
                 raise PremiereOperationError("Missing or mismatched clip sequence identity")
             clip = ClipProxy(row)
             if clip.id_source == "derived":
-                prefix, _, position = str(clip.id).rpartition("/")
-                if prefix != f"{sequence_id}/{kind}/{index}" or not position.isdecimal():
-                    raise PremiereOperationError("Clip locator does not match the requested track")
+                if clip.id != f"{sequence_id}/{kind}/{index}/{position}":
+                    raise PremiereOperationError(
+                        "Clip locator does not match the requested position"
+                    )
+            elif clip.id_source != "native":
+                raise PremiereOperationError("Missing or unknown clip ID source")
             clips.append(clip)
         identities = [_id(clip.id, "clip id") for clip in clips]
         if len(set(identities)) != len(identities):
@@ -159,6 +162,7 @@ class _Timeline:
         self.expected[key].append(state)
 
     def verify(self):
+        seen_native = set()
         for key, expected in self.expected.items():
             observed = self.read(key)
             actual = {clip.id: state for clip, state in observed if clip.id_source == "native"}
@@ -166,8 +170,14 @@ class _Timeline:
                 actual.get(identity) != span for identity, span in self.native[key].items()
             ):
                 raise ValueError(f"Unexpected clip ranges on {key[1]} track {key[2]}")
-            # The overlap guard and range counts identify each new copy uniquely.
             for clip, state in observed:
+                if clip.id_source == "native":
+                    # The bridge resolves native IDs by string across the whole sequence.
+                    identity = (key[0], str(clip.id))
+                    if identity in seen_native:
+                        raise ValueError("Ambiguous native clip ID in the sequence")
+                    seen_native.add(identity)
+                # The overlap guard and range counts identify each new copy uniquely.
                 if (key, state) in self.copies:
                     playback = self.copies[key, state]
                     if playback is None or _playback(clip) != playback:

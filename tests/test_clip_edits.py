@@ -423,7 +423,15 @@ def test_invalid_readback_cannot_prove_deletion(broker, payload):
 
 
 @pytest.mark.parametrize(
-    "wrong", [{"sequenceId": "seq1"}, {"id": "seq1/video/1/0"}, {"id": "seq2/video/0/0"}]
+    "wrong",
+    [
+        {"sequenceId": "seq1"},
+        {"id": "seq1/video/1/0"},
+        {"id": "seq2/video/0/0"},
+        {"id": "seq2/video/1/999"},
+        {"idSource": None},
+        {"idSource": "other"},
+    ],
 )
 def test_copy_checks_the_returned_target_scope(broker, wrong):
     broker.after[TARGET] = [{**clip_on(TARGET, 6, 10), **wrong}]
@@ -434,6 +442,28 @@ def test_copy_checks_the_returned_target_scope(broker, wrong):
     assert result["context"]["outcome"] == "committed_unverified"
     assert result["context"]["host_result"] == broker.reply
     assert broker.reads[TARGET] == 1
+
+
+@pytest.mark.parametrize(
+    "sequence,copy_id,valid",
+    [("seq1", "8", True), ("seq1", "7", False), ("seq1", 7, False), ("seq2", "7", True)],
+)
+def test_copy_native_ids_must_be_unique_within_the_sequence(broker, sequence, copy_id, valid):
+    dest = (sequence, "video", 1)
+    broker.before[VIDEO][0].update(id="7", idSource="native")
+    broker.after[dest] = [dict(clip_on(dest), id=copy_id, idSource="native")]
+    ref = broker.tool("inspect_sequence", sequence="seq1")["context"]["video_tracks"][0]["clips"][0]
+    args = dict(clip=ref, start=1, video_track=1, target_sequence=sequence)
+    if valid:
+        verified(broker, "copy_clip", **args)
+        return
+
+    result = broker.tool("copy_clip", **args)
+    assert not result["success"] and len(broker.edits) == 1
+    assert result["context"]["outcome"] == "committed_unverified"
+    assert result["context"]["host_result"] == broker.reply
+    assert "do not retry" in result["prompt"].lower()
+    assert broker.reads == {VIDEO: 1, dest: 1}
 
 
 def test_wrong_sequence_in_source_response_rejects_before_dispatch(broker):
