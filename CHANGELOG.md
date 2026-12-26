@@ -2,6 +2,14 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.11.1](https://github.com/dcc-mcp/dcc-mcp-premiere/compare/v0.11.0...v0.11.1) (2026-12-26)
+
+
+### Documentation
+
+* refresh the generated DCC Buddy host matrix pointer ([796204b](https://github.com/dcc-mcp/dcc-mcp-premiere/commit/796204bd1f789df3a40cbe32a32205bc9d9f8632))
+* refresh the generated DCC Buddy host matrix pointer ([#62](https://github.com/dcc-mcp/dcc-mcp-premiere/issues/62)) ([4d6422a](https://github.com/dcc-mcp/dcc-mcp-premiere/commit/4d6422a131be3f160dd645a79fce0ef57f6fa77d))
+
 ## [0.11.0](https://github.com/dcc-mcp/dcc-mcp-premiere/compare/v0.10.1...v0.11.0) (2026-12-25)
 
 
