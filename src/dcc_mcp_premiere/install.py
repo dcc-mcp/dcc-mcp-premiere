@@ -24,6 +24,8 @@ from typing import Any, Optional, Sequence
 
 from dcc_mcp_core.install_lifecycle import (
     inspect_install_root,
+    probe_sidecar_tool,
+    query_runtime_state,
     safe_remove_tree,
     wait_for_sidecar_ready,
 )
@@ -1052,6 +1054,133 @@ def _bootstrap_check(root: Path) -> dict[str, Any]:
     return {"success": True, "log_dir": str(directory)}
 
 
+def _is_sidecar_missing(readiness: dict[str, Any]) -> bool:
+    status = readiness.get("status")
+    return status == "missing" or (
+        status == "timeout" and readiness.get("last_status") == "missing"
+    )
+
+
+def _probe_runtime_adapter(
+    *,
+    timeout_secs: float,
+    probe_tool: str,
+) -> Optional[dict[str, Any]]:
+    state = query_runtime_state(dcc_type="premiere", include_dead=True)
+    entries = list(state.get("entries") or [])
+    if not entries:
+        return None
+    live_entries = [entry for entry in entries if entry.get("runtime_alive") is not False]
+    if not live_entries:
+        return {
+            "success": False,
+            "ready": False,
+            "status": "dead",
+            "entry": entries[0],
+            "entries": entries,
+            "message": "Matching Premiere adapter rows are stale or their runtime process is not alive.",
+        }
+    if len(live_entries) > 1:
+        return {
+            "success": False,
+            "ready": False,
+            "status": "ambiguous",
+            "entries": entries,
+            "message": (
+                "Multiple live Premiere adapter instances are registered; "
+                "readiness verification requires a single matching instance."
+            ),
+        }
+    entry = live_entries[0]
+    if not str(entry.get("instance_id") or "").strip():
+        return {
+            "success": False,
+            "ready": False,
+            "status": "missing_host_identity",
+            "entry": entry,
+            "entries": entries,
+            "message": "Premiere adapter row is missing a unique instance identity.",
+        }
+    dispatch_status = str(entry.get("dispatch_status") or "").strip().lower()
+    if dispatch_status and dispatch_status not in ("not_reported", "ready"):
+        failure_stage = entry.get("failure_stage")
+        failure_reason = entry.get("failure_reason")
+        return {
+            "success": False,
+            "ready": False,
+            "status": "unavailable" if dispatch_status == "unavailable" else dispatch_status,
+            "entry": entry,
+            "entries": entries,
+            "failure_stage": failure_stage,
+            "failure_reason": failure_reason,
+            "message": "Premiere adapter is registered, but host dispatch is unavailable.",
+        }
+    mcp_url = str(entry.get("mcp_url") or "").strip()
+    if not mcp_url:
+        return {
+            "success": False,
+            "ready": False,
+            "status": "unavailable",
+            "entry": entry,
+            "entries": entries,
+            "message": "Premiere adapter is registered without an MCP endpoint URL.",
+        }
+    probe = probe_sidecar_tool(
+        mcp_url,
+        probe_tool,
+        timeout_secs=min(max(timeout_secs, 0.1), 3.0),
+    )
+    if not probe.get("success"):
+        return {
+            "success": False,
+            "ready": False,
+            "status": probe.get("status", "probe_failed"),
+            "entry": entry,
+            "entries": entries,
+            "probe": probe,
+            "probe_succeeded": False,
+            "message": "Premiere adapter is registered, but the typed probe tool failed.",
+        }
+    host_rpc_uri = str(entry.get("host_rpc_uri") or "").strip()
+    return {
+        "success": False,
+        "ready": False,
+        "status": "missing_host_identity",
+        "role": entry.get("role", "runtime"),
+        "entry": entry,
+        "entries": entries,
+        "probe": probe,
+        "probe_succeeded": True,
+        "host_rpc_uri_present": bool(host_rpc_uri),
+        "host_identity_verified": False,
+        "message": (
+            "Premiere adapter answered the read-only probe, "
+            "but exact Adobe host identity is not verified."
+        ),
+    }
+
+
+def _wait_for_premiere_ready(
+    *,
+    timeout_secs: float,
+    probe_tool: str,
+) -> dict[str, Any]:
+    readiness = wait_for_sidecar_ready(
+        dcc_type="premiere",
+        timeout_secs=timeout_secs,
+        probe_tool=probe_tool,
+    )
+    if readiness.get("success") or not _is_sidecar_missing(readiness):
+        return readiness
+    runtime_readiness = _probe_runtime_adapter(
+        timeout_secs=timeout_secs,
+        probe_tool=probe_tool,
+    )
+    if runtime_readiness is not None:
+        return runtime_readiness
+    return readiness
+
+
 def verify_install(report: dict[str, Any], timeout: float) -> dict[str, Any]:
     root = Path(report["install_root"])
     result: dict[str, Any] = {
@@ -1113,8 +1242,7 @@ def verify_install(report: dict[str, Any], timeout: float) -> dict[str, Any]:
             failure_reason=bridge.reason or "Premiere UXP session is not connected",
         )
         return result
-    readiness = wait_for_sidecar_ready(
-        dcc_type="premiere",
+    readiness = _wait_for_premiere_ready(
         timeout_secs=max(0.0, timeout),
         probe_tool="premiere_project__get_status",
     )

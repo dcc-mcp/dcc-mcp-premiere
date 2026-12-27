@@ -514,6 +514,257 @@ def test_verify_requires_uxp_session_then_typed_readiness(tmp_path, monkeypatch)
     assert observed["probe_tool"] == "premiere_project__get_status"
 
 
+def _make_verified_report(tmp_path, monkeypatch):
+    install_root, host = _prepare_lifecycle(tmp_path, monkeypatch)
+    monkeypatch.setattr(
+        installer,
+        "verify_install",
+        lambda *_args: {
+            "directly_usable": True,
+            "failure_stage": None,
+            "failure_reason": None,
+        },
+    )
+    _, code, _ = installer.run(
+        ["install", "--dcc-path", str(host), "--python", sys.executable, "--json", "--yes"]
+    )
+    assert code == 0
+    monkeypatch.undo()
+    install_root, host = _prepare_lifecycle(tmp_path, monkeypatch)
+    monkeypatch.setattr(installer, "_python_import_check", lambda _python: {"success": True})
+    monkeypatch.setattr(installer, "_bootstrap_check", lambda _root: {"success": True})
+    monkeypatch.setattr(
+        installer,
+        "probe_premiere",
+        lambda **_kwargs: PremiereStatus(True, version="25.6.0"),
+    )
+    return install_root, host
+
+
+def test_verify_keeps_runtime_adapter_fail_closed_even_with_host_rpc_uri(tmp_path, monkeypatch):
+    _install_root, host = _make_verified_report(tmp_path, monkeypatch)
+    monkeypatch.setattr(
+        installer,
+        "wait_for_sidecar_ready",
+        lambda **_kwargs: {"success": False, "status": "timeout", "last_status": "missing"},
+    )
+    monkeypatch.setattr(
+        installer,
+        "query_runtime_state",
+        lambda **_kwargs: {
+            "success": True,
+            "entries": [
+                {
+                    "dcc_type": "premiere",
+                    "instance_id": "premiere-live-1",
+                    "role": "runtime",
+                    "runtime_alive": True,
+                    "dispatch_status": None,
+                    "dispatch_ready": False,
+                    "dispatch": {"reported": False, "status": "not_reported", "ready": None},
+                    "host_rpc_uri": "http://127.0.0.1:47391",
+                    "mcp_url": "http://127.0.0.1:9999/mcp",
+                }
+            ],
+        },
+    )
+    probed = {}
+
+    def fake_probe(mcp_url, tool_name, timeout_secs=3.0):
+        probed.update(mcp_url=mcp_url, tool_name=tool_name, timeout_secs=timeout_secs)
+        return {"success": True, "status": "ready"}
+
+    monkeypatch.setattr(installer, "probe_sidecar_tool", fake_probe)
+    report, code, _ = installer.run(
+        ["verify", "--dcc-path", str(host), "--python", sys.executable, "--json"]
+    )
+
+    assert code == 40
+    assert report["verify"]["directly_usable"] is False
+    assert report["verify"]["failure_stage"] == "readiness"
+    assert report["verify"]["readiness"]["role"] == "runtime"
+    assert report["verify"]["readiness"]["status"] == "missing_host_identity"
+    assert report["verify"]["readiness"]["probe_succeeded"] is True
+    assert report["verify"]["readiness"]["host_rpc_uri_present"] is True
+    assert report["verify"]["readiness"]["host_identity_verified"] is False
+    assert probed["mcp_url"] == "http://127.0.0.1:9999/mcp"
+    assert probed["tool_name"] == "premiere_project__get_status"
+
+
+def test_verify_keeps_missing_host_identity_fail_closed_after_read_only_probe(
+    tmp_path, monkeypatch
+):
+    _install_root, host = _make_verified_report(tmp_path, monkeypatch)
+    monkeypatch.setattr(
+        installer,
+        "wait_for_sidecar_ready",
+        lambda **_kwargs: {"success": False, "status": "timeout", "last_status": "missing"},
+    )
+    monkeypatch.setattr(
+        installer,
+        "query_runtime_state",
+        lambda **_kwargs: {
+            "success": True,
+            "entries": [
+                {
+                    "dcc_type": "premiere",
+                    "instance_id": "premiere-live-1",
+                    "role": "runtime",
+                    "runtime_alive": True,
+                    "dispatch_status": None,
+                    "dispatch_ready": False,
+                    "dispatch": {"reported": False, "status": "not_reported", "ready": None},
+                    "host_rpc_uri": None,
+                    "mcp_url": "http://127.0.0.1:9999/mcp",
+                }
+            ],
+        },
+    )
+    monkeypatch.setattr(
+        installer,
+        "probe_sidecar_tool",
+        lambda _url, _tool, timeout_secs=3.0: {"success": True, "status": "ready"},
+    )
+    report, code, _ = installer.run(
+        ["verify", "--dcc-path", str(host), "--python", sys.executable, "--json"]
+    )
+
+    assert code == 40
+    assert report["verify"]["directly_usable"] is False
+    assert report["verify"]["failure_stage"] == "readiness"
+    assert report["verify"]["readiness"]["status"] == "missing_host_identity"
+    assert report["verify"]["readiness"]["probe_succeeded"] is True
+    assert report["verify"]["readiness"]["host_identity_verified"] is False
+
+
+def test_verify_fails_closed_on_dead_ambiguous_and_missing_host_identity(tmp_path, monkeypatch):
+    _install_root, host = _make_verified_report(tmp_path, monkeypatch)
+    monkeypatch.setattr(
+        installer,
+        "wait_for_sidecar_ready",
+        lambda **_kwargs: {"success": False, "status": "missing"},
+    )
+
+    # Dead/stale row
+    monkeypatch.setattr(
+        installer,
+        "query_runtime_state",
+        lambda **_kwargs: {
+            "success": True,
+            "entries": [{"dcc_type": "premiere", "role": "runtime", "runtime_alive": False}],
+        },
+    )
+    report, code, _ = installer.run(
+        ["verify", "--dcc-path", str(host), "--python", sys.executable, "--json"]
+    )
+    assert code == 40
+    assert report["verify"]["readiness"]["status"] == "dead"
+
+    # Ambiguous live rows
+    monkeypatch.setattr(
+        installer,
+        "query_runtime_state",
+        lambda **_kwargs: {
+            "success": True,
+            "entries": [
+                {
+                    "dcc_type": "premiere",
+                    "role": "runtime",
+                    "runtime_alive": True,
+                    "mcp_url": "http://127.0.0.1:1/mcp",
+                },
+                {
+                    "dcc_type": "premiere",
+                    "role": "runtime",
+                    "runtime_alive": True,
+                    "mcp_url": "http://127.0.0.1:2/mcp",
+                },
+            ],
+        },
+    )
+    report, code, _ = installer.run(
+        ["verify", "--dcc-path", str(host), "--python", sys.executable, "--json"]
+    )
+    assert code == 40
+    assert report["verify"]["readiness"]["status"] == "ambiguous"
+
+    # Missing host identity (no instance_id)
+    monkeypatch.setattr(
+        installer,
+        "query_runtime_state",
+        lambda **_kwargs: {
+            "success": True,
+            "entries": [
+                {
+                    "dcc_type": "premiere",
+                    "instance_id": "",
+                    "role": "runtime",
+                    "runtime_alive": True,
+                    "dispatch_status": None,
+                    "dispatch_ready": False,
+                    "mcp_url": "http://127.0.0.1:9999/mcp",
+                }
+            ],
+        },
+    )
+    report, code, _ = installer.run(
+        ["verify", "--dcc-path", str(host), "--python", sys.executable, "--json"]
+    )
+    assert code == 40
+    assert report["verify"]["readiness"]["status"] == "missing_host_identity"
+    assert report["verify"]["failure_stage"] == "readiness"
+
+    # Explicit non-ready dispatch_status
+    monkeypatch.setattr(
+        installer,
+        "query_runtime_state",
+        lambda **_kwargs: {
+            "success": True,
+            "entries": [
+                {
+                    "dcc_type": "premiere",
+                    "instance_id": "premiere-live-1",
+                    "role": "runtime",
+                    "runtime_alive": True,
+                    "dispatch_status": "unavailable",
+                    "dispatch_ready": False,
+                    "mcp_url": "http://127.0.0.1:9999/mcp",
+                }
+            ],
+        },
+    )
+    report, code, _ = installer.run(
+        ["verify", "--dcc-path", str(host), "--python", sys.executable, "--json"]
+    )
+    assert code == 40
+    assert report["verify"]["readiness"]["status"] == "unavailable"
+    assert report["verify"]["failure_stage"] == "readiness"
+
+
+def test_verify_does_not_fallback_on_non_missing_sidecar_failure(tmp_path, monkeypatch):
+    _install_root, host = _make_verified_report(tmp_path, monkeypatch)
+    monkeypatch.setattr(
+        installer,
+        "wait_for_sidecar_ready",
+        lambda **_kwargs: {"success": False, "status": "ambiguous", "message": "multiple sidecars"},
+    )
+    called = False
+
+    def should_not_call(**_kwargs):
+        nonlocal called
+        called = True
+        return {"success": True, "entries": []}
+
+    monkeypatch.setattr(installer, "query_runtime_state", should_not_call)
+    report, code, _ = installer.run(
+        ["verify", "--dcc-path", str(host), "--python", sys.executable, "--json"]
+    )
+
+    assert code == 40
+    assert report["verify"]["readiness"]["status"] == "ambiguous"
+    assert called is False
+
+
 def test_missing_uxp_session_fails_closed_without_restart_claim(tmp_path, monkeypatch):
     _install_root, host = _prepare_lifecycle(tmp_path, monkeypatch)
     monkeypatch.setattr(
