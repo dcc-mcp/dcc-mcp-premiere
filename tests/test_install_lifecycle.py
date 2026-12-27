@@ -556,9 +556,12 @@ def test_verify_accepts_live_runtime_adapter_when_sidecar_is_missing(tmp_path, m
             "entries": [
                 {
                     "dcc_type": "premiere",
+                    "instance_id": "premiere-live-1",
                     "role": "runtime",
                     "runtime_alive": True,
-                    "dispatch_ready": True,
+                    "dispatch_status": None,
+                    "dispatch_ready": False,
+                    "dispatch": {"reported": False, "status": "not_reported", "ready": None},
                     "mcp_url": "http://127.0.0.1:9999/mcp",
                 }
             ],
@@ -612,8 +615,18 @@ def test_verify_fails_closed_on_dead_ambiguous_and_missing_host_identity(tmp_pat
         lambda **_kwargs: {
             "success": True,
             "entries": [
-                {"dcc_type": "premiere", "role": "runtime", "runtime_alive": True, "mcp_url": "http://127.0.0.1:1/mcp"},
-                {"dcc_type": "premiere", "role": "runtime", "runtime_alive": True, "mcp_url": "http://127.0.0.1:2/mcp"},
+                {
+                    "dcc_type": "premiere",
+                    "role": "runtime",
+                    "runtime_alive": True,
+                    "mcp_url": "http://127.0.0.1:1/mcp",
+                },
+                {
+                    "dcc_type": "premiere",
+                    "role": "runtime",
+                    "runtime_alive": True,
+                    "mcp_url": "http://127.0.0.1:2/mcp",
+                },
             ],
         },
     )
@@ -623,7 +636,7 @@ def test_verify_fails_closed_on_dead_ambiguous_and_missing_host_identity(tmp_pat
     assert code == 40
     assert report["verify"]["readiness"]["status"] == "ambiguous"
 
-    # Missing host identity
+    # Missing host identity (no instance_id)
     monkeypatch.setattr(
         installer,
         "query_runtime_state",
@@ -632,11 +645,11 @@ def test_verify_fails_closed_on_dead_ambiguous_and_missing_host_identity(tmp_pat
             "entries": [
                 {
                     "dcc_type": "premiere",
+                    "instance_id": "",
                     "role": "runtime",
                     "runtime_alive": True,
+                    "dispatch_status": None,
                     "dispatch_ready": False,
-                    "failure_stage": "host_identity",
-                    "failure_reason": "missing host identity",
                     "mcp_url": "http://127.0.0.1:9999/mcp",
                 }
             ],
@@ -647,6 +660,32 @@ def test_verify_fails_closed_on_dead_ambiguous_and_missing_host_identity(tmp_pat
     )
     assert code == 40
     assert report["verify"]["readiness"]["status"] == "missing_host_identity"
+    assert report["verify"]["failure_stage"] == "readiness"
+
+    # Explicit non-ready dispatch_status
+    monkeypatch.setattr(
+        installer,
+        "query_runtime_state",
+        lambda **_kwargs: {
+            "success": True,
+            "entries": [
+                {
+                    "dcc_type": "premiere",
+                    "instance_id": "premiere-live-1",
+                    "role": "runtime",
+                    "runtime_alive": True,
+                    "dispatch_status": "unavailable",
+                    "dispatch_ready": False,
+                    "mcp_url": "http://127.0.0.1:9999/mcp",
+                }
+            ],
+        },
+    )
+    report, code, _ = installer.run(
+        ["verify", "--dcc-path", str(host), "--python", sys.executable, "--json"]
+    )
+    assert code == 40
+    assert report["verify"]["readiness"]["status"] == "unavailable"
     assert report["verify"]["failure_stage"] == "readiness"
 
 

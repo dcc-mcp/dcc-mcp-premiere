@@ -1056,7 +1056,9 @@ def _bootstrap_check(root: Path) -> dict[str, Any]:
 
 def _is_sidecar_missing(readiness: dict[str, Any]) -> bool:
     status = readiness.get("status")
-    return status == "missing" or (status == "timeout" and readiness.get("last_status") == "missing")
+    return status == "missing" or (
+        status == "timeout" and readiness.get("last_status") == "missing"
+    )
 
 
 def _probe_runtime_adapter(
@@ -1090,26 +1092,28 @@ def _probe_runtime_adapter(
             ),
         }
     entry = live_entries[0]
-    if entry.get("dispatch_ready") is False:
-        failure_stage = entry.get("failure_stage")
-        failure_reason = entry.get("failure_reason")
-        if failure_stage == "host_identity" or (
-            isinstance(failure_reason, str) and "host identity" in failure_reason.lower()
-        ):
-            status = "missing_host_identity"
-            message = "Premiere adapter is running, but host identity is missing."
-        else:
-            status = "unavailable"
-            message = "Premiere adapter is registered, but host dispatch is unavailable."
+    if not str(entry.get("instance_id") or "").strip():
         return {
             "success": False,
             "ready": False,
-            "status": status,
+            "status": "missing_host_identity",
+            "entry": entry,
+            "entries": entries,
+            "message": "Premiere adapter row is missing a unique instance identity.",
+        }
+    dispatch_status = str(entry.get("dispatch_status") or "").strip().lower()
+    if dispatch_status and dispatch_status not in ("not_reported", "ready"):
+        failure_stage = entry.get("failure_stage")
+        failure_reason = entry.get("failure_reason")
+        return {
+            "success": False,
+            "ready": False,
+            "status": "unavailable" if dispatch_status == "unavailable" else dispatch_status,
             "entry": entry,
             "entries": entries,
             "failure_stage": failure_stage,
             "failure_reason": failure_reason,
-            "message": message,
+            "message": "Premiere adapter is registered, but host dispatch is unavailable.",
         }
     mcp_url = str(entry.get("mcp_url") or "").strip()
     if not mcp_url:
@@ -1124,7 +1128,7 @@ def _probe_runtime_adapter(
     probe = probe_sidecar_tool(
         mcp_url,
         probe_tool,
-        timeout_secs=min(max(timeout_secs, 1.0), 3.0),
+        timeout_secs=min(max(timeout_secs, 0.1), 3.0),
     )
     if not probe.get("success"):
         return {
