@@ -541,8 +541,8 @@ def _make_verified_report(tmp_path, monkeypatch):
     return install_root, host
 
 
-def test_verify_accepts_live_runtime_adapter_when_sidecar_is_missing(tmp_path, monkeypatch):
-    install_root, host = _make_verified_report(tmp_path, monkeypatch)
+def test_verify_keeps_runtime_adapter_fail_closed_even_with_host_rpc_uri(tmp_path, monkeypatch):
+    _install_root, host = _make_verified_report(tmp_path, monkeypatch)
     monkeypatch.setattr(
         installer,
         "wait_for_sidecar_ready",
@@ -579,11 +579,14 @@ def test_verify_accepts_live_runtime_adapter_when_sidecar_is_missing(tmp_path, m
         ["verify", "--dcc-path", str(host), "--python", sys.executable, "--json"]
     )
 
-    assert code == 0
-    assert report["verify"]["directly_usable"] is True
+    assert code == 40
+    assert report["verify"]["directly_usable"] is False
+    assert report["verify"]["failure_stage"] == "readiness"
     assert report["verify"]["readiness"]["role"] == "runtime"
+    assert report["verify"]["readiness"]["status"] == "missing_host_identity"
     assert report["verify"]["readiness"]["probe_succeeded"] is True
-    assert report["verify"]["readiness"]["host_identity_verified"] is True
+    assert report["verify"]["readiness"]["host_rpc_uri_present"] is True
+    assert report["verify"]["readiness"]["host_identity_verified"] is False
     assert probed["mcp_url"] == "http://127.0.0.1:9999/mcp"
     assert probed["tool_name"] == "premiere_project__get_status"
 
