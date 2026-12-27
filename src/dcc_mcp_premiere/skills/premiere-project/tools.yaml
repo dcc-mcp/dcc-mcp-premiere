@@ -278,6 +278,106 @@ tools:
     affinity: any
     timeout_hint_secs: 60
     source_file: scripts/overwrite_project_item.py
+  - name: set_clip_range
+    description: Trim explicit clips using source in/out or sequence start/end in seconds.
+    input_schema:
+      type: object
+      required: [clip]
+      properties:
+        expected_project_guid: {type: string, minLength: 1, maxLength: 256, description: "Refuse (changing nothing) unless the active project has this guid (from inspect_project)."}
+        expected_project_path: {type: string, minLength: 1, maxLength: 4096, description: "Refuse (changing nothing) unless the active project is this .prproj."}
+        clip: {type: object, required: [sequence_id, media_type, track, id, project_item_id, start, end, in_point, out_point], description: "Pass a complete clip object from inspect_sequence."}
+        linked_clips: {type: array, maxItems: 499, description: "Explicit matching partners on the other media type. Omit to edit only clip.", items: {type: object, required: [sequence_id, media_type, track, id, project_item_id, start, end, in_point, out_point], description: "Pass a complete clip object from inspect_sequence."}}
+        start: {type: number, minimum: 0}
+        end: {type: number, minimum: 0}
+        in_point: {type: number, minimum: 0}
+        out_point: {type: number, minimum: 0}
+      additionalProperties: false
+    annotations:
+      read_only_hint: false
+      destructive_hint: true
+      idempotent_hint: false
+      open_world_hint: false
+    read_only: false
+    destructive: true
+    idempotent: false
+    execution: sync
+    affinity: any
+    timeout_hint_secs: 60
+    source_file: scripts/set_clip_range.py
+  - name: move_clip
+    description: Move explicit clips to a free start time in seconds on their existing tracks.
+    input_schema:
+      type: object
+      required: [clip, start]
+      properties:
+        expected_project_guid: {type: string, minLength: 1, maxLength: 256, description: "Refuse (changing nothing) unless the active project has this guid (from inspect_project)."}
+        expected_project_path: {type: string, minLength: 1, maxLength: 4096, description: "Refuse (changing nothing) unless the active project is this .prproj."}
+        clip: {type: object, required: [sequence_id, media_type, track, id, project_item_id, start, end, in_point, out_point], description: "Pass a complete clip object from inspect_sequence."}
+        linked_clips: {type: array, maxItems: 499, description: "Explicit matching partners on the other media type. Omit to edit only clip.", items: {type: object, required: [sequence_id, media_type, track, id, project_item_id, start, end, in_point, out_point], description: "Pass a complete clip object from inspect_sequence."}}
+        start: {type: number, minimum: 0}
+      additionalProperties: false
+    annotations:
+      read_only_hint: false
+      destructive_hint: true
+      idempotent_hint: false
+      open_world_hint: false
+    read_only: false
+    destructive: true
+    idempotent: false
+    execution: sync
+    affinity: any
+    timeout_hint_secs: 60
+    source_file: scripts/move_clip.py
+  - name: copy_clip
+    description: Copy explicit clips to free tracks at a start time in seconds, optionally in another sequence.
+    input_schema:
+      type: object
+      required: [clip, start]
+      properties:
+        expected_project_guid: {type: string, minLength: 1, maxLength: 256, description: "Refuse (changing nothing) unless the active project has this guid (from inspect_project)."}
+        expected_project_path: {type: string, minLength: 1, maxLength: 4096, description: "Refuse (changing nothing) unless the active project is this .prproj."}
+        clip: {type: object, required: [sequence_id, media_type, track, id, project_item_id, start, end, in_point, out_point], description: "Pass a complete clip object from inspect_sequence."}
+        linked_clips: {type: array, maxItems: 499, description: "Explicit matching partners on the other media type. Omit to edit only clip.", items: {type: object, required: [sequence_id, media_type, track, id, project_item_id, start, end, in_point, out_point], description: "Pass a complete clip object from inspect_sequence."}}
+        start: {type: number, minimum: 0}
+        target_sequence: {oneOf: [{type: string, minLength: 1, maxLength: 512}, {type: integer}], description: "Destination sequence ID. Defaults to the source sequence."}
+        video_track: {type: integer, minimum: 0, maximum: 127}
+        audio_track: {type: integer, minimum: 0, maximum: 127}
+      additionalProperties: false
+    annotations:
+      read_only_hint: false
+      destructive_hint: true
+      idempotent_hint: false
+      open_world_hint: false
+    read_only: false
+    destructive: true
+    idempotent: false
+    execution: sync
+    affinity: any
+    timeout_hint_secs: 60
+    source_file: scripts/copy_clip.py
+  - name: remove_clips
+    description: Remove only the supplied clip snapshots in one non-ripple edit.
+    input_schema:
+      type: object
+      required: [clips]
+      properties:
+        expected_project_guid: {type: string, minLength: 1, maxLength: 256, description: "Refuse (changing nothing) unless the active project has this guid (from inspect_project)."}
+        expected_project_path: {type: string, minLength: 1, maxLength: 4096, description: "Refuse (changing nothing) unless the active project is this .prproj."}
+        clips: {type: array, minItems: 1, maxItems: 500, items: {type: object, required: [sequence_id, media_type, track, id, project_item_id, start, end, in_point, out_point], description: "Pass a complete clip object from inspect_sequence."}}
+      additionalProperties: false
+    annotations:
+      read_only_hint: false
+      destructive_hint: true
+      idempotent_hint: false
+      open_world_hint: false
+    read_only: false
+    destructive: true
+    idempotent: false
+    execution: sync
+    affinity: any
+    timeout_hint_secs: 60
+    source_file: scripts/remove_clips.py
   - name: create_marker
     description: Create one typed marker on a sequence at an explicit non-negative time.
     input_schema:

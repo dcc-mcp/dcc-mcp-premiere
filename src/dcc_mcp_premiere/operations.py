@@ -48,6 +48,15 @@ class PremiereOperationError(ValueError):
     """An expected, user-correctable Premiere operation error."""
 
 
+class ClipEditError(RuntimeError):
+    """A dispatched edit that cannot be reported as verified."""
+
+    def __init__(self, outcome, host_result, reason):
+        super().__init__(reason)
+        self.outcome = outcome
+        self.host_result = host_result
+
+
 def _workflow_error(error: Exception) -> PremiereOperationError:
     return PremiereOperationError(str(error))
 
@@ -182,7 +191,9 @@ def _sequence_data(sequence: Any) -> dict[str, Any]:
     }
 
 
-def _track_data(track: Any, *, include_clips: bool, clip_limit: int) -> dict[str, Any]:
+def _track_data(
+    track: Any, sequence_id: Any, *, include_clips: bool, clip_limit: int
+) -> dict[str, Any]:
     data = {
         "id": _json_value(track.id),
         "name": track.name,
@@ -196,7 +207,15 @@ def _track_data(track: Any, *, include_clips: bool, clip_limit: int) -> dict[str
     if include_clips:
         clips = list(track.clips)
         data.update(
-            clips=[_clip_data(clip) for clip in clips[:clip_limit]],
+            clips=[
+                dict(
+                    _clip_data(clip),
+                    sequence_id=sequence_id,
+                    media_type=track.media_type,
+                    track=track.index,
+                )
+                for clip in clips[:clip_limit]
+            ],
             clip_count=len(clips),
             clips_truncated=len(clips) > clip_limit,
         )
@@ -558,11 +577,11 @@ def inspect_sequence(
     return {
         "sequence": _sequence_data(value),
         "video_tracks": [
-            _track_data(track, include_clips=include_clips, clip_limit=clip_limit)
+            _track_data(track, value.id, include_clips=include_clips, clip_limit=clip_limit)
             for track in video
         ],
         "audio_tracks": [
-            _track_data(track, include_clips=include_clips, clip_limit=clip_limit)
+            _track_data(track, value.id, include_clips=include_clips, clip_limit=clip_limit)
             for track in audio
         ],
         "markers": [_marker_data(marker) for marker in markers],

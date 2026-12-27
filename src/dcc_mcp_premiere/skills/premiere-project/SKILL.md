@@ -48,6 +48,38 @@ loaded the panel; readiness and a connected session must be observed through
 the CLI and adapter status. The adapter-owned installer remains the canonical
 path for acquiring and generating a bridge.
 
+## Editing timeline clips
+
+Use a saved project and pass both project guards from `inspect_project`.
+Read `inspect_sequence` immediately before editing. Pass a complete object
+from `video_tracks[i].clips[j]` or `audio_tracks[i].clips[j]` as `clip`.
+An ID alone may describe a position that has since changed.
+
+- `set_clip_range` trims normal-speed clips. Give source `in_point` and/or
+  `out_point`, or sequence `start` and/or `end`, in seconds. Do not mix them.
+- `move_clip` takes an absolute `start` in seconds on the same track.
+- `copy_clip` takes `start` and optional `target_sequence` ID, `video_track`
+  and `audio_track` (existing zero-based tracks). Defaults to the original
+  sequence and tracks. Sequence times snap to the destination frame grid.
+- `remove_clips` takes `clips`, an explicit array of up to 500 snapshots from
+  one sequence. Removal leaves gaps.
+
+The first three tools affect only `clip` unless you supply `linked_clips`.
+Choose each matching audio or video partner explicitly. Matching item and
+timing cannot distinguish linked from unlinked clips. The tools reject stale
+snapshots and overlapping destinations, and reject confirmed locked tracks.
+On older Premiere UXP hosts such as 25.6, `inspect_sequence` reports
+`locked: null` when lock state is unavailable. Automatic lock protection
+is unavailable in that case: native edits can modify a locked track.
+Manually confirm that all source and destination tracks are unlocked before
+editing. Avoid concurrent edits because destination checks happen before the
+bridge transaction.
+
+Each call submits one batch. `verified` means the affected tracks matched
+the plan. For `committed_unverified` the bridge committed but verification
+failed. For `unknown` a commit cannot be established. In either case, do
+not retry automatically. Check `host_result` and inspect the timeline again.
+
 ## Recommended flow
 
 1. Call `get_status`, then `inspect_project`. To switch projects, pass an existing

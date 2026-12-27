@@ -4,7 +4,7 @@ from pathlib import Path
 
 from dcc_mcp_core import validate_skill
 
-from dcc_mcp_premiere import operations
+from dcc_mcp_premiere import clip_edits, operations
 
 SKILL = Path(__file__).parents[1] / "src" / "dcc_mcp_premiere" / "skills" / "premiere-project"
 
@@ -15,7 +15,7 @@ def test_skill_is_valid_and_exposes_complete_bounded_contract():
 
     text = (SKILL / "tools.yaml").read_text(encoding="utf-8")
     names = set(re.findall(r"^  - name: ([a-z0-9_]+)$", text, flags=re.MULTILINE))
-    assert len(names) == 25
+    assert len(names) == 29
     assert names == {
         "get_status",
         "inspect_project",
@@ -34,6 +34,10 @@ def test_skill_is_valid_and_exposes_complete_bounded_contract():
         "insert_project_item",
         "overwrite_project_item",
         "build_timeline_from_sidecar",
+        "set_clip_range",
+        "move_clip",
+        "copy_clip",
+        "remove_clips",
         "create_marker",
         "save_project",
         "save_project_as",
@@ -43,14 +47,14 @@ def test_skill_is_valid_and_exposes_complete_bounded_contract():
         "verify_export",
         "prepare_ae_handoff",
     }
-    assert text.count("additionalProperties: false") == 25
-    assert text.count("affinity: any") == 25
+    assert text.count("additionalProperties: false") == 29
+    assert text.count("affinity: any") == 29
 
 
 def test_every_tool_declares_consistent_mcp_annotations():
     text = (SKILL / "tools.yaml").read_text(encoding="utf-8")
     blocks = re.split(r"(?=^  - name: )", text, flags=re.MULTILINE)[1:]
-    assert len(blocks) == 25
+    assert len(blocks) == 29
     for block in blocks:
         name = re.search(r"^  - name: ([a-z0-9_]+)$", block, flags=re.MULTILINE).group(1)
         flags = re.search(
@@ -78,13 +82,13 @@ def test_skill_scripts_are_typed_entry_points_without_raw_execution():
     manifest = (SKILL / "tools.yaml").read_text(encoding="utf-8")
     combined = ""
     sources = re.findall(r"^    source_file: (.+)$", manifest, flags=re.MULTILINE)
-    assert len(sources) == 25
+    assert len(sources) == 29
     for relative_path in sources:
         source = SKILL / relative_path
         assert source.is_file()
         text = source.read_text(encoding="utf-8")
         assert "@skill_entry" in text
-        assert "dcc_mcp_premiere.operations" in text
+        assert re.search(r"from dcc_mcp_premiere\.(operations|clip_edits) import ", text)
         combined += text
     lowered = combined.casefold()
     assert "evaljs" not in lowered
@@ -126,7 +130,7 @@ def test_expected_project_guards_declared_for_write_tools_only():
         else:
             write_tools.append(name)
             assert has_guid and has_path, f"write tool {name} must declare both expected guards"
-    assert len(write_tools) == 16
+    assert len(write_tools) == 20
     assert len(read_tools) == 9
 
 
@@ -140,7 +144,8 @@ def test_write_tool_scripts_forward_expected_project_guards(monkeypatch):
             _target.update(kwargs)
             return {"ok": True}
 
-        monkeypatch.setattr(operations, name, fake_op)
+        module = clip_edits if hasattr(clip_edits, name) else operations
+        monkeypatch.setattr(module, name, fake_op)
         spec = importlib.util.spec_from_file_location(
             f"premiere_script_{name}", SKILL / source_file
         )
