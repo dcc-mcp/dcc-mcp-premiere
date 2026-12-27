@@ -68,14 +68,14 @@ remains the production path for packaged installs, generated bridge builds,
 upgrades, receipts, and uninstall.
 
 Windows x64 is the complete supported path. The installer acquires only the pinned
-`adobepy` 0.17.0 runtime archive and verifies SHA-256
-`0630b0d458a8273f5d9cc665d39dab2b375e9ddd3b9b843f20bbcb0f989cbedc`.
+`adobepy` 0.18.0 runtime archive and verifies SHA-256
+`db3376c35ffbf94e44033cac655ec47c2354714004b6e068d601ced42de308dc`.
 macOS host discovery is supported, but the installer only auto-acquires the pinned
 Windows x64 runtime archive; on macOS, set `DCC_MCP_PREMIERE_ADOBEPY` to an
 operator-installed compatible CLI.
 Premiere and UXP are unavailable on Linux, so Linux fails preflight without writes.
 
-The Python SDK and installer runtime are paired at adobepy 0.17.0. Compatibility
+The Python SDK and installer runtime are paired at adobepy 0.18.0. Compatibility
 tests use the published SDK's real Premiere version-RPC path with synthetic
 transport responses. The existing readiness probe checks capabilities and a
 version RPC; this dependency migration does not add exact host/broker identity

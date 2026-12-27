@@ -46,12 +46,12 @@ from .runtime import probe_premiere
 # MIN_CORE_VERSION is imported from `.core_compat`, which derives it from the
 # symbols this adapter imports rather than restating it here.
 MIN_PREMIERE_VERSION = "25.6.0"
-ADOBEPY_RUNTIME_VERSION = "0.17.0"
+ADOBEPY_RUNTIME_VERSION = "0.18.0"
 ADOBEPY_WINDOWS_URL = (
     "https://github.com/dcc-mcp/adobepy/releases/download/"
-    "adobepy-v0.17.0/adobepy-0.17.0-windows-x64.zip"
+    "adobepy-v0.18.0/adobepy-0.18.0-windows-x64.zip"
 )
-ADOBEPY_WINDOWS_SHA256 = "0630b0d458a8273f5d9cc665d39dab2b375e9ddd3b9b843f20bbcb0f989cbedc"
+ADOBEPY_WINDOWS_SHA256 = "db3376c35ffbf94e44033cac655ec47c2354714004b6e068d601ced42de308dc"
 MAX_ARCHIVE_BYTES = 16 * 1024 * 1024
 MAX_ARCHIVE_FILES = 1_000
 MAX_EXTRACTED_BYTES = 128 * 1024 * 1024
@@ -610,7 +610,8 @@ def _build_bridge(cli: Path, destination: Path) -> None:
             "token",
             "ADOBEPY_TOKEN must be configured in the environment before installation",
         )
-    broker_url = os.getenv("ADOBEPY_BROKER_URL", "http://127.0.0.1:47391")
+    # Omit the override so install-bridge can use its Premiere-specific localhost default.
+    broker_url = os.getenv("ADOBEPY_BROKER_URL")
     target = os.getenv("ADOBEPY_TARGET", "default")
     environment = os.environ.copy()
     environment["ADOBEPY_TOKEN"] = token
@@ -621,8 +622,7 @@ def _build_bridge(cli: Path, destination: Path) -> None:
             "premiere",
             "--dest",
             str(destination),
-            "--broker-url",
-            broker_url,
+            *(["--broker-url", broker_url] if broker_url else []),
             "--target",
             target,
             "--json",
