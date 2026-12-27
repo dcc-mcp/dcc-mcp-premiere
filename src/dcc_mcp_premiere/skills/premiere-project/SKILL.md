@@ -67,8 +67,13 @@ An ID alone may describe a position that has since changed.
 The first three tools affect only `clip` unless you supply `linked_clips`.
 Choose each matching audio or video partner explicitly. Matching item and
 timing cannot distinguish linked from unlinked clips. The tools reject stale
-snapshots, locked tracks and overlapping destinations. Avoid concurrent edits
-because destination checks happen before the bridge transaction.
+snapshots and overlapping destinations, and reject confirmed locked tracks.
+On older Premiere UXP hosts such as 25.6, `inspect_sequence` reports
+`locked: null` when lock state is unavailable. Automatic lock protection
+is unavailable in that case: native edits can modify a locked track.
+Manually confirm that all source and destination tracks are unlocked before
+editing. Avoid concurrent edits because destination checks happen before the
+bridge transaction.
 
 Each call submits one batch. `verified` means the affected tracks matched
 the plan. For `committed_unverified` the bridge committed but verification

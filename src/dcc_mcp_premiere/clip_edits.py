@@ -97,8 +97,12 @@ class _Timeline:
             self.groups[group] = getattr(sequence, kind + "_tracks")
         tracks = self.groups[group]
         matches = [t for t in tracks if t.index == index]
-        if len(matches) != 1 or matches[0].is_locked is not False or matches[0].media_type != kind:
-            raise PremiereOperationError(f"Missing, ambiguous or locked {kind} track {index}")
+        if len(matches) != 1 or matches[0].media_type != kind:
+            raise PremiereOperationError(f"Missing or ambiguous {kind} track {index}")
+        # Older Premiere UXP hosts do not expose track lock state. Preserve
+        # unknown as unknown and only reject a confirmed lock.
+        if matches[0].is_locked is True:
+            raise PremiereOperationError(f"Locked {kind} track {index}")
         self.tracks[key] = matches[0]
         self.before[key] = self.read(key)
         self.expected[key] = [state for _, state in self.before[key]]

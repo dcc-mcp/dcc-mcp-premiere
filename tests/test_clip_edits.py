@@ -41,6 +41,7 @@ def clip_on(lane, start=1, end=5):
 
 class Broker:
     locked = None
+    unknown_lock = None
 
     def capabilities(self):
         return [
@@ -80,7 +81,14 @@ class Broker:
             return [{"id": seq, "timebase": 10_584_000_000} for seq in ("seq1", "seq2")]
         if method in ("getVideoTracks", "getAudioTracks"):
             kind = "video" if method == "getVideoTracks" else "audio"
-            return [{"index": i, "isLocked": (args[0], kind, i) == self.locked} for i in range(2)]
+            tracks = [{"index": i, "isLocked": (args[0], kind, i) == self.locked} for i in range(2)]
+            if self.unknown_lock == "missing":
+                for track in tracks:
+                    del track["isLocked"]
+            elif self.unknown_lock == "null":
+                for track in tracks:
+                    track["isLocked"] = None
+            return tracks
         if method == "getMarkers":
             return []
         if method == "getClips":
@@ -162,6 +170,38 @@ def test_remove_explicit_selection_in_one_batch(broker):
     (op,) = verified(broker, "remove_clips", clips=[broker.video, broker.audio])
     assert op["op"] == "remove" and not op.get("ripple")
     assert [clip["id"] for clip in op["clips"]] == [broker.video["id"], broker.audio["id"]]
+
+
+@pytest.mark.parametrize("lock", ["unlocked", "missing", "null", "locked"])
+@pytest.mark.parametrize("tool", ["set_clip_range", "move_clip", "copy_clip", "remove_clips"])
+def test_clip_edits_with_known_or_unknown_track_lock(broker, lock, tool):
+    broker.unknown_lock = lock if lock in ("missing", "null") else None
+    broker.locked = VIDEO if lock == "locked" else None
+    inspected = broker.tool("inspect_sequence", sequence="seq1")["context"]
+    track = inspected["video_tracks"][0]
+    assert track["locked"] is (None if broker.unknown_lock else lock == "locked")
+    clip = track["clips"][0]
+    if tool == "set_clip_range":
+        kwargs = {"clip": clip, "end": 3}
+        broker.after[VIDEO] = [clip_on(VIDEO, end=3)]
+    elif tool == "move_clip":
+        kwargs = {"clip": clip, "start": 3}
+        broker.after[VIDEO] = [clip_on(VIDEO, 3, 7)]
+    elif tool == "copy_clip":
+        kwargs = {"clip": clip, "start": 6, "video_track": 1, "target_sequence": "seq2"}
+        broker.after[TARGET] = [clip_on(TARGET, 6, 10)]
+    else:
+        kwargs = {"clips": [clip]}
+        broker.after[VIDEO] = []
+    if lock == "locked":
+        rejected(broker, tool, **kwargs)
+    else:
+        verified(broker, tool, **kwargs)
+
+
+def test_copy_rejects_confirmed_locked_destination(broker):
+    broker.locked = TARGET
+    rejected(broker, "copy_clip", clip=broker.video, start=6, video_track=1, target_sequence="seq2")
 
 
 @pytest.mark.parametrize("field", ["expected_project_guid", "expected_project_path"])
