@@ -2,6 +2,34 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.12.0](https://github.com/dcc-mcp/dcc-mcp-premiere/compare/v0.11.0...v0.12.0) (2026-12-27)
+
+
+### Features
+
+* edit explicit Premiere timeline clips in one guarded batch ([9ae3adb](https://github.com/dcc-mcp/dcc-mcp-premiere/commit/9ae3adbdd43377b3e1f52c36f5f89ab310aaaef7))
+* **premiere:** expose guarded timeline clip editing tools ([7ac868b](https://github.com/dcc-mcp/dcc-mcp-premiere/commit/7ac868bb073c090c4f26eec39be37b05a091f058))
+
+
+### Bug Fixes
+
+* **install:** handle unreported dispatch_status and format checks ([97e1395](https://github.com/dcc-mcp/dcc-mcp-premiere/commit/97e1395d9d84105379a6ae6e04c00245068cfc61))
+* **install:** keep runtime fallback fail-closed without verified host identity ([51f37df](https://github.com/dcc-mcp/dcc-mcp-premiere/commit/51f37dfd4c48616eb4811e226e7e19d0dbab6cf0))
+* **install:** separate read-only probe evidence from host identity verification ([759ae70](https://github.com/dcc-mcp/dcc-mcp-premiere/commit/759ae7018ac1c6253137701b5225221f3d4a735d))
+* **install:** verify live runtime adapter when sidecar row is missing ([9558ea5](https://github.com/dcc-mcp/dcc-mcp-premiere/commit/9558ea59b9bed47f908acee4dd99dddb34ef034c))
+* **install:** verify live runtime adapter when sidecar row is missing ([cebdc79](https://github.com/dcc-mcp/dcc-mcp-premiere/commit/cebdc79cb93380b0e54ba68392c0b77793b4c71c))
+* keep AdobePy's Premiere UXP default broker origin ([4d0079f](https://github.com/dcc-mcp/dcc-mcp-premiere/commit/4d0079f2043f2bde4580c480d160b513e7bc2d6a))
+* reject skipped Premiere tracks before insert or overwrite ([#67](https://github.com/dcc-mcp/dcc-mcp-premiere/issues/67)) ([7407736](https://github.com/dcc-mcp/dcc-mcp-premiere/commit/7407736edd8010d6690553388e306b0b1c510e34)), closes [#66](https://github.com/dcc-mcp/dcc-mcp-premiere/issues/66)
+* retain clip edits when host lock state is unavailable ([290ea20](https://github.com/dcc-mcp/dcc-mcp-premiere/commit/290ea2029950eeebba70af78472c5d4f63e5fd7a))
+* verify cloned playback and reject invalid Premiere track replies ([70dc413](https://github.com/dcc-mcp/dcc-mcp-premiere/commit/70dc413dd192e282f60143a2d9bcd1ef460c6222))
+* verify Premiere clip identities across affected tracks ([c6cf619](https://github.com/dcc-mcp/dcc-mcp-premiere/commit/c6cf61936da9c16836ac67ce8079dfbbbbce775a))
+
+
+### Documentation
+
+* refresh the generated DCC Buddy host matrix pointer ([796204b](https://github.com/dcc-mcp/dcc-mcp-premiere/commit/796204bd1f789df3a40cbe32a32205bc9d9f8632))
+* refresh the generated DCC Buddy host matrix pointer ([#62](https://github.com/dcc-mcp/dcc-mcp-premiere/issues/62)) ([4d6422a](https://github.com/dcc-mcp/dcc-mcp-premiere/commit/4d6422a131be3f160dd645a79fce0ef57f6fa77d))
+
 ## [0.11.0](https://github.com/dcc-mcp/dcc-mcp-premiere/compare/v0.10.1...v0.11.0) (2026-12-25)
 
 
