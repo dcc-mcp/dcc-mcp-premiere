@@ -610,7 +610,8 @@ def _build_bridge(cli: Path, destination: Path) -> None:
             "token",
             "ADOBEPY_TOKEN must be configured in the environment before installation",
         )
-    broker_url = os.getenv("ADOBEPY_BROKER_URL", "http://127.0.0.1:47391")
+    # Omit the override so install-bridge can use its Premiere-specific localhost default.
+    broker_url = os.getenv("ADOBEPY_BROKER_URL")
     target = os.getenv("ADOBEPY_TARGET", "default")
     environment = os.environ.copy()
     environment["ADOBEPY_TOKEN"] = token
@@ -621,8 +622,7 @@ def _build_bridge(cli: Path, destination: Path) -> None:
             "premiere",
             "--dest",
             str(destination),
-            "--broker-url",
-            broker_url,
+            *(["--broker-url", broker_url] if broker_url else []),
             "--target",
             target,
             "--json",

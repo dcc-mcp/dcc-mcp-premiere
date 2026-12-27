@@ -1550,20 +1550,31 @@ def test_bridge_stage_accepts_premiere_uxp_manifest_host_ids(tmp_path, monkeypat
     installer._build_bridge(tmp_path / "adobepy.exe", destination)
 
 
-def test_bridge_stage_accepts_the_pinned_adobepy_premiere_manifest(tmp_path, monkeypatch):
+@pytest.mark.parametrize("broker_url", [None, "http://127.0.0.1:47391"])
+def test_bridge_stage_uses_premiere_cli_default_or_configured_url(
+    tmp_path, monkeypatch, broker_url
+):
     from importlib.resources import files
 
     monkeypatch.setenv("ADOBEPY_TOKEN", "test-token")
+    if broker_url is None:
+        monkeypatch.delenv("ADOBEPY_BROKER_URL", raising=False)
+    else:
+        monkeypatch.setenv("ADOBEPY_BROKER_URL", broker_url)
     destination = tmp_path / "bridge"
     source = files("adobe").joinpath("_bridges", "uxp", "premiere")
     manifest = json.loads(source.joinpath("manifest.json").read_text(encoding="utf-8"))
     assert manifest["host"]["app"] == "premierepro"
     _stage_bridge_manifest(destination, manifest)
-    monkeypatch.setattr(
-        installer.subprocess,
-        "run",
-        lambda *_args, **_kwargs: subprocess.CompletedProcess([], 0, "", ""),
-    )
+
+    def run(cmd, **kwargs):
+        if broker_url is None:
+            assert "--broker-url" not in cmd
+        else:
+            assert cmd[cmd.index("--broker-url") + 1] == broker_url
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    monkeypatch.setattr(installer.subprocess, "run", run)
 
     installer._build_bridge(tmp_path / "adobepy.exe", destination)
 
