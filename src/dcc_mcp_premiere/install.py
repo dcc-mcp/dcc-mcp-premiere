@@ -1138,7 +1138,25 @@ def _probe_runtime_adapter(
             "entry": entry,
             "entries": entries,
             "probe": probe,
+            "probe_succeeded": False,
             "message": "Premiere adapter is registered, but the typed probe tool failed.",
+        }
+    host_rpc_uri = str(entry.get("host_rpc_uri") or "").strip()
+    if not host_rpc_uri:
+        return {
+            "success": False,
+            "ready": False,
+            "status": "missing_host_identity",
+            "role": entry.get("role", "runtime"),
+            "entry": entry,
+            "entries": entries,
+            "probe": probe,
+            "probe_succeeded": True,
+            "host_identity_verified": False,
+            "message": (
+                "Premiere adapter answered the read-only probe, "
+                "but exact Adobe host identity is missing."
+            ),
         }
     return {
         "success": True,
@@ -1148,6 +1166,8 @@ def _probe_runtime_adapter(
         "entry": entry,
         "entries": entries,
         "probe": probe,
+        "probe_succeeded": True,
+        "host_identity_verified": True,
         "message": "Premiere adapter dispatch is ready.",
     }
 
