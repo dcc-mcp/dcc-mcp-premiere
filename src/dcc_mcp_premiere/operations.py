@@ -1275,11 +1275,14 @@ def _read_ticks(value: Any) -> int:
     return round(Fraction(str(value)) * _TICKS_PER_SECOND)
 
 
-def _placement_candidates(sequence, item_id, tracks, start):
+def _placement_candidates(sequence, item_id, tracks, start, *, checked_tracks=None):
     """Snapshot only this item's slots at the requested time, not the whole timeline."""
     found = {}
     for kind, index in tracks:
-        track = next((t for t in getattr(sequence, kind + "_tracks") if t.index == index), None)
+        lanes = (checked_tracks or {}).get(kind)
+        if lanes is None:
+            lanes = getattr(sequence, kind + "_tracks")
+        track = next((t for t in lanes if t.index == index), None)
         if track is None:
             continue
         clips = track.clips
@@ -1389,6 +1392,18 @@ def _edit_project_item(
     seconds = _number(time, "time")
     video_index = _integer(video_track, "video_track", 0, MAX_TRACKS - 1)
     audio_index = _integer(audio_track, "audio_track", 0, MAX_TRACKS - 1)
+    tracks = (("video", video_index), ("audio", audio_index))
+    checked_tracks = {}
+    for kind, index in tracks:
+        # Premiere can append one track, so a larger index can land on the wrong track.
+        if index == 0:
+            continue
+        checked_tracks[kind] = getattr(target_sequence, kind + "_tracks")
+        count = len(checked_tracks[kind])
+        if index > count:
+            raise PremiereOperationError(
+                f"{kind}_track {index} skips tracks. Use an existing track or {count} to append one."
+            )
     with_options = source_in is not None or source_out is not None or scale_to_frame_size
     options = {}
     placement = seconds
@@ -1398,9 +1413,10 @@ def _edit_project_item(
         frame_ticks = _frame_ticks(target_sequence.timebase)
         start_ticks = ((_read_ticks(seconds) + frame_ticks // 2) // frame_ticks) * frame_ticks
         placement = {"ticks": str(start_ticks)}
-        tracks = (("video", video_index), ("audio", audio_index))
         try:
-            before = _placement_candidates(target_sequence, item.id, tracks, start_ticks)
+            before = _placement_candidates(
+                target_sequence, item.id, tracks, start_ticks, checked_tracks=checked_tracks
+            )
         except Exception as exc:
             before = exc  # Still allow the edit, but do not confirm an unreadable change.
         options.update(

@@ -1,4 +1,5 @@
 import os
+import runpy
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -337,6 +338,29 @@ def test_invalid_placement_options_never_write(facade, options):
     with pytest.raises(operations.PremiereOperationError):
         operations.insert_project_item(project_item="item-1", app_factory=factory, **options)
     assert not app.project.active_sequence.edits
+
+
+@pytest.mark.parametrize("mode", ["insert", "overwrite"])
+@pytest.mark.parametrize(("field", "next_index"), [("video_track", 2), ("audio_track", 1)])
+@pytest.mark.parametrize("options", [{}, {"source_out": 1}])
+def test_placement_scripts_accept_only_existing_or_next_track(
+    facade, monkeypatch, mode, field, next_index, options
+):
+    app, _ = facade
+    seq = app.project.active_sequence
+    seq.video_tracks.append(FakeTrack(1, "video"))
+    monkeypatch.setattr(operations, "_app", lambda _: app)
+    scripts = Path(operations.__file__).parent / "skills" / "premiere-project" / "scripts"
+    main = runpy.run_path(str(scripts / f"{mode}_project_item.py"))["main"]
+
+    rejected = main(project_item="item-1", **{field: next_index + 1}, **options)
+    assert rejected["success"] is False and field in rejected["error"]
+    assert seq.edits == []
+
+    for index in (next_index - 1, next_index):
+        accepted = main(project_item="item-1", **{field: index}, **options)
+        assert accepted["success"] is True
+    assert [kwargs[field] for _, _, kwargs in seq.edits] == [next_index - 1, next_index]
 
 
 def test_plain_edit_stays_compatible_without_sequence_timebase(facade):
