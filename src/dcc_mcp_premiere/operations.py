@@ -2098,6 +2098,124 @@ def _index_manifest_items(
     return project, assets, ids
 
 
+def _plan_sidecar_clips(target, clips, frame_rate):
+    if not clips:
+        return
+    frame = _frame_ticks(target.timebase)
+    if not math.isclose(_TICKS_PER_SECOND / frame, frame_rate, rel_tol=1.1e-6):
+        raise PremiereOperationError("sidecar frame_rate does not match the target sequence")
+    occupied = {}
+    for clip in clips:
+        start = _read_ticks(clip["start_seconds"])
+        duration = _read_ticks(clip["duration_seconds"])
+        if duration < frame or duration % frame or start % frame:
+            raise PremiereOperationError(
+                f"sidecar start and duration must span whole sequence frames: {clip['entry_id']}"
+            )
+        clip["frame_ticks"] = frame
+        clip["start_ticks"] = start
+        clip["end_ticks"] = start + duration
+        clip["tracks"] = (("video", clip["video_track"]), ("audio", clip["audio_track"]))
+        for kind, index in clip["tracks"]:
+            if start < occupied.get((kind, index), 0):
+                raise PremiereOperationError(
+                    f"overlapping sidecar clips on {kind}_track {index}: {clip['entry_id']}"
+                )
+            occupied[kind, index] = start + duration
+
+    # The project-item facade has no source duration. Check each allowlisted
+    # source once, before even an earlier caption can change the sequence.
+    probes = {}
+    lanes = {"video": target.video_tracks, "audio": target.audio_tracks}
+    for clip in clips:
+        asset = clip["asset"]
+        path = asset["path"]
+        if path not in probes:
+            probes[path] = workflow.probe_render(path)
+        probe = probes[path]
+        duration = probe.get("duration_seconds")
+        tracks = [k for k in clip["tracks"] if probe.get(k[0] + "_stream")]
+        item = asset["item"]
+        rate = probe.get("frame_rate")
+        if probe.get("video_stream") and rate:
+            frames = rate * clip["duration_seconds"]
+            if not math.isfinite(frames) or abs(frames - round(frames)) > 1e-6:
+                raise PremiereOperationError(
+                    f"Sidecar duration cuts a source frame: {clip['entry_id']}"
+                )
+        if (
+            not probe.get("available")
+            or not tracks
+            or duration is None
+            or not math.isfinite(duration)
+            or clip["duration_seconds"] > duration
+            or item.id is None
+            or item.is_offline
+        ):
+            raise PremiereOperationError(f"Cannot confirm sidecar source range: {clip['entry_id']}")
+        for kind, index in tracks:
+            if index > len(lanes[kind]):
+                raise PremiereOperationError(f"sidecar {kind}_track {index} skips tracks")
+        clip["tracks"] = tracks
+        clip["item_id"] = item.id
+        try:
+            existing = _placement_candidates(
+                target, item.id, tracks, clip["start_ticks"], checked_tracks=lanes
+            )
+        except ValueError as exc:
+            raise PremiereOperationError(f"Cannot inspect sidecar target: {exc}") from exc
+        if existing:
+            raise PremiereOperationError(f"Sidecar source already at target: {clip['entry_id']}")
+
+
+def _place_sidecar_clip(target, entry):
+    item = entry["asset"]["item"]
+    start = entry["start_ticks"]
+    duration = entry["duration_seconds"]
+    try:
+        result = target.insert_project_item(
+            item,
+            time={"ticks": str(start)},
+            video_track=entry["video_track"],
+            audio_track=entry["audio_track"],
+            source_in=0,
+            source_out=duration,
+            command_name="DCC-MCP place sidecar clip",
+        )
+    except Exception as exc:
+        raise ClipEditError(
+            "unknown", None, f"Sidecar insert outcome unknown: {entry['entry_id']}"
+        ) from exc
+    readback = _placement_readback(
+        result,
+        {},
+        target,
+        entry["item_id"],
+        entry["tracks"],
+        start,
+        entry["frame_ticks"],
+        0,
+        duration,
+    )
+    observed = readback["clips"]
+    if len(observed) != len(entry["tracks"]) or any(
+        abs(int(c["end_ticks"]) - entry["end_ticks"]) > 1 for c in observed
+    ):
+        readback["confirmed"] = False
+        readback.setdefault(
+            "warning", "Missing stream or unexpected timeline end. Inspect before retrying."
+        )
+    if not readback["confirmed"]:
+        raise ClipEditError(
+            "committed_unverified"
+            if isinstance(result, dict) and result.get("edited") is True
+            else "unknown",
+            {"entry_id": entry["entry_id"], "receipt": _json_value(result), "readback": readback},
+            f"Sidecar clip placement not confirmed: {entry['entry_id']}",
+        )
+    return _json_value(result), readback
+
+
 def build_timeline_from_sidecar(
     *,
     manifest_path: str,
@@ -2140,33 +2258,14 @@ def build_timeline_from_sidecar(
         (entry for entry in entries if entry["kind"] == "clip"),
         key=lambda item: (item["start_seconds"], item["entry_id"]),
     )
-    video_occupied: dict[int, float] = {}
-    audio_occupied: dict[int, float] = {}
-    for clip in clips:
-        duration = clip["duration_seconds"]
-        end = clip["start_seconds"] + duration
-        for track_kind, index, occupied in (
-            ("video_track", clip["video_track"], video_occupied),
-            ("audio_track", clip["audio_track"], audio_occupied),
-        ):
-            if clip["start_seconds"] < occupied.get(index, 0.0) - 1e-6:
-                raise PremiereOperationError(
-                    f"overlapping sidecar clips on {track_kind} {index}: {clip['entry_id']}"
-                )
-            occupied[index] = end
+    _plan_sidecar_clips(target, clips, clean_rate)
 
     ordered = sorted(entries, key=lambda item: (item["start_seconds"], item["entry_id"]))
     placed = []
     for entry in ordered:
         asset = entry["asset"]
         if entry["kind"] == "clip":
-            result = target.insert_project_item(
-                asset["item"],
-                time=entry["start_seconds"],
-                video_track=entry["video_track"],
-                audio_track=entry["audio_track"],
-                command_name="DCC-MCP place sidecar clip",
-            )
+            result, readback = _place_sidecar_clip(target, entry)
             placed.append(
                 {
                     "entry_id": entry["entry_id"],
@@ -2177,7 +2276,9 @@ def build_timeline_from_sidecar(
                     "start_seconds": entry["start_seconds"],
                     "video_track": entry["video_track"],
                     "audio_track": entry["audio_track"],
-                    "host_result": _json_value(result),
+                    "duration_seconds": entry["duration_seconds"],
+                    "host_result": result,
+                    "readback": readback,
                 }
             )
         else:

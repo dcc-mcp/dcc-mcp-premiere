@@ -1,10 +1,12 @@
 import hashlib
 import json
+import runpy
+from pathlib import Path
 
 import pytest
 
 from dcc_mcp_premiere import operations, workflow
-from tests.test_operations import FakeApp, FakeItem, FakeProject, FakeSequence
+from tests.test_operations import FakeApp, FakeClip, FakeItem, FakeProject, FakeSequence, FakeTrack
 
 
 def _json(path, data):
@@ -147,8 +149,147 @@ def test_configured_sequence_declares_exact_dimensions_rate_and_channels(workflo
         )
 
 
-def test_sidecar_places_clips_and_captions_with_timecode_and_source_checks(workflow_env):
+@pytest.fixture
+def sidecar_env(workflow_env, monkeypatch):
     env = workflow_env
+    seq = env["app"].project.active_sequence
+    seq.video_tracks.append(FakeTrack(1, "video"))
+    seq.audio_tracks.extend([FakeTrack(1, "audio"), FakeTrack(2, "audio")])
+    probe = dict(available=True, duration_seconds=2.0, video_stream=True, audio_stream=True)
+    monkeypatch.setattr(workflow, "probe_render", lambda path: probe)
+    env["probe"] = probe
+
+    def insert(item, **options):
+        seq.edits.append(("insert", item.id, options))
+        seconds = operations._read_ticks(options["time"]) / operations._TICKS_PER_SECOND
+        for kind in ("video", "audio"):
+            if not probe[kind + "_stream"] or kind == env.get("omit"):
+                continue
+            clip = FakeClip(item)
+            clip.start = seconds
+            clip.in_point = options.get("source_in", 0)
+            clip.out_point = options.get("source_out", 2)
+            clip.end = seconds + clip.out_point - clip.in_point + env.get("drift", 0)
+            getattr(seq, kind + "_tracks")[options[kind + "_track"]].clips.append(clip)
+        if env.get("disconnect"):
+            raise ConnectionError("lost acknowledgement")
+        return {"edited": True}
+
+    monkeypatch.setattr(seq, "insert_project_item", insert)
+    return env
+
+
+@pytest.fixture
+def sidecar_call(sidecar_env, monkeypatch):
+    env = sidecar_env
+    monkeypatch.setattr(operations, "_app", lambda _: env["app"])
+    manifest = _json(
+        env["tmp"] / "manifest.json",
+        _manifest(
+            [
+                {
+                    "asset_id": "shot",
+                    "source_path": str(env["media"]),
+                    "expected_sha256": env["digest"],
+                }
+            ]
+        ),
+    )
+    operations.import_media_manifest(manifest_path=str(manifest))
+    scripts = Path(operations.__file__).parent / "skills" / "premiere-project" / "scripts"
+    main = runpy.run_path(str(scripts / "build_timeline_from_sidecar.py"))["main"]
+
+    def call(*entries):
+        sidecar = _json(env["tmp"] / "sidecar.json", _sidecar(entries))
+        return main(manifest_path=str(manifest), sidecar_path=str(sidecar), frame_rate=24)
+
+    return call
+
+
+def _shot(name="v1", start="00:00:00:00", **overrides):
+    return {
+        **dict(
+            asset_id="shot", entry_id=name, kind="clip", start_timecode=start, duration_seconds=1
+        ),
+        **overrides,
+    }
+
+
+def test_sidecar_bounds_native_placement_and_reads_both_tracks(sidecar_call, sidecar_env):
+    result = sidecar_call(_shot(), _shot("v2", "00:00:01:00"))
+    assert result["success"], result
+    seq = sidecar_env["app"].project.active_sequence
+    for track in (seq.video_tracks[0], seq.audio_tracks[0]):
+        assert [(c.start, c.end, c.in_point, c.out_point) for c in track.clips] == [
+            (0, 1, 0, 1),
+            (1, 2, 0, 1),
+        ]
+    for row in result["context"]["placed"]:
+        assert row["readback"]["confirmed"] and len(row["readback"]["clips"]) == 2
+        assert row["duration_seconds"] == 1
+
+
+@pytest.mark.parametrize("duration", [0.01, 1.02, 3])
+def test_sidecar_invalid_later_range_prevents_all_writes(sidecar_call, sidecar_env, duration):
+    result = sidecar_call(
+        _shot(kind="caption", text="Intro"), _shot("v2", "00:00:01:00", duration_seconds=duration)
+    )
+    assert result["success"] is False
+    assert not sidecar_env["app"].project.active_sequence.edits
+    assert len(sidecar_env["app"].project.active_sequence.markers) == 1
+
+
+@pytest.mark.parametrize("problem", ["probe", "track", "clock", "audio_overlap", "partial_frame"])
+def test_sidecar_refuses_unsafe_plan(sidecar_call, sidecar_env, problem):
+    seq = sidecar_env["app"].project.active_sequence
+    other = _shot("v2", "00:00:02:00")
+    if problem == "probe":
+        sidecar_env["probe"]["available"] = False
+    elif problem == "partial_frame":
+        sidecar_env["probe"]["frame_rate"] = 23.976
+    elif problem == "track":
+        other["video_track"] = 99
+    elif problem == "clock":
+        seq.timebase = 1 / 25
+    else:
+        other.update(video_track=1, start_timecode="00:00:00:23")
+    result = sidecar_call(_shot(), other)
+    assert result["success"] is False
+    assert not seq.edits
+
+
+@pytest.mark.parametrize("change", [{"omit": "audio"}, {"drift": 1 / 24}])
+def test_sidecar_stops_after_unverified_write(sidecar_call, sidecar_env, change):
+    sidecar_env.update(change)
+    result = sidecar_call(_shot(), _shot("v2", "00:00:02:00"))
+    assert result["success"] is False
+    assert result["context"]["outcome"] == "committed_unverified"
+    assert result["context"]["host_result"]["readback"]["confirmed"] is False
+    assert len(sidecar_env["app"].project.active_sequence.edits) == 1
+
+
+def test_sidecar_does_not_reuse_an_existing_placement(sidecar_call, sidecar_env):
+    assert sidecar_call(_shot())["success"]
+    assert not sidecar_call(_shot())["success"]
+    assert len(sidecar_env["app"].project.active_sequence.edits) == 1
+
+
+def test_sidecar_lost_acknowledgement_stops_the_batch(sidecar_call, sidecar_env):
+    sidecar_env["disconnect"] = True
+    result = sidecar_call(_shot(), _shot("v2", "00:00:02:00"))
+    assert result["success"] is False and result["context"]["outcome"] == "unknown"
+    assert len(sidecar_env["app"].project.active_sequence.edits) == 1
+
+
+def test_sidecar_video_only_and_caption_only(sidecar_call, sidecar_env):
+    sidecar_env["probe"]["audio_stream"] = False
+    assert sidecar_call(_shot())["success"]
+    sidecar_env["probe"]["available"] = False
+    assert sidecar_call(_shot(kind="caption", text="Title"))["success"]
+
+
+def test_sidecar_places_clips_and_captions_with_timecode_and_source_checks(sidecar_env):
+    env = sidecar_env
     manifest = _json(
         env["tmp"] / "manifest.json",
         _manifest(
@@ -852,8 +993,8 @@ def test_sidecar_clip_duration_is_required_and_single_track_conflicts_rejected(w
     assert env["app"].project.active_sequence.edits == []
 
 
-def test_adjacent_clips_are_allowed_and_duplicate_starts_rejected(workflow_env):
-    env = workflow_env
+def test_adjacent_clips_are_allowed_and_duplicate_starts_rejected(sidecar_env):
+    env = sidecar_env
     manifest = _json(
         env["tmp"] / "manifest.json",
         _manifest(

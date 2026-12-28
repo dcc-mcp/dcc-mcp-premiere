@@ -201,10 +201,14 @@ for offline clips in the active project. The sidecar declares
 `sidecar_version: "1"`, `frame_rate`, and `entries` with `entry_id`,
 `asset_id`, `start_timecode` (`HH:MM:SS:FF` or `MM:SS:FF`), and either
 `kind: "clip"` with declared `duration_seconds` and track indices or
-`kind: "caption"` with duration and text. Clip durations come from the sidecar
-because the typed `adobepy` project-item facade does not expose a duration
-property; overlapping clips on the same video or audio track are rejected
-before editing. Captions are written as `Caption` markers on the target sequence.
+`kind: "caption"` with duration and text. Each clip uses the source range from zero
+to the declared duration. Install PyAV or make ffprobe available to the adapter
+so it can check the source streams and duration before editing. Use whole
+frames at the sequence rate and a duration within the source. The adapter
+rejects overlapping sidecar entries on either track and duplicate placements
+before editing. It checks each inserted stream's timeline and source marks.
+On an unverified edit it stops the batch. Inspect the timeline before retrying,
+as earlier entries may already be present. Captions are written as `Caption` markers on the target sequence.
 
 `create_configured_sequence` applies width, height, frame rate, and audio
 channel settings through the typed DOM settings API and reports
