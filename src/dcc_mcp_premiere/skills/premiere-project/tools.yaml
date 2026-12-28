@@ -357,7 +357,7 @@ tools:
     timeout_hint_secs: 60
     source_file: scripts/copy_clip.py
   - name: remove_clips
-    description: Remove only the supplied clip snapshots in one non-ripple edit.
+    description: Remove explicit clip snapshots in one edit, optionally closing one aligned interval on the selected tracks.
     input_schema:
       type: object
       required: [clips]
@@ -365,6 +365,7 @@ tools:
         expected_project_guid: {type: string, minLength: 1, maxLength: 256, description: "Refuse (changing nothing) unless the active project has this guid (from inspect_project)."}
         expected_project_path: {type: string, minLength: 1, maxLength: 4096, description: "Refuse (changing nothing) unless the active project is this .prproj."}
         clips: {type: array, minItems: 1, maxItems: 500, items: {type: object, required: [sequence_id, media_type, track, id, project_item_id, start, end, in_point, out_point], description: "Pass a complete clip object from inspect_sequence."}}
+        ripple: {type: boolean, default: false, description: "Close one aligned removal interval on explicitly selected tracks. Other layouts are refused or reported unverified."}
       additionalProperties: false
     annotations:
       read_only_hint: false

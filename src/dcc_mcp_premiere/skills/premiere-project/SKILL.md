@@ -62,7 +62,11 @@ An ID alone may describe a position that has since changed.
   and `audio_track` (existing zero-based tracks). Defaults to the original
   sequence and tracks. Sequence times snap to the destination frame grid.
 - `remove_clips` takes `clips`, an explicit array of up to 500 snapshots from
-  one sequence. Removal leaves gaps.
+  one sequence. Removal leaves gaps by default. Set `ripple: true` only to
+  close one gap. Select one clip per affected track with the same start and
+  end times. Verification checks that later clips on those tracks moved
+  earlier by the removed duration, kept their source ranges, and left clip
+  positions and ranges on all other audio and video tracks unchanged.
 
 The first three tools affect only `clip` unless you supply `linked_clips`.
 Choose each matching audio or video partner explicitly. Matching item and
