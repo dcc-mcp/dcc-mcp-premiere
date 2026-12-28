@@ -692,3 +692,82 @@ def test_copy_does_not_infer_missing_source_playback(broker, field):
     )
     assert not result["success"] and len(broker.edits) == 1
     assert result["context"]["outcome"] == "committed_unverified"
+
+
+@pytest.mark.parametrize("ripple", [None, False, True], ids=["omitted", "off", "on"])
+def test_remove_opt_in_ripple(broker, ripple):
+    broker.unknown_lock = "null"
+    for lane in (VIDEO, AUDIO):
+        tail = dict(clip_on(lane, 5, 7), id="tail-" + lane[1], idSource="native")
+        broker.before[lane].append(tail)
+        broker.after[lane] = [dict(tail, start=ticks(1), end=ticks(3)) if ripple else tail]
+    broker.reply["actionCount"] = 2
+    options = {} if ripple is None else {"ripple": ripple}
+    (op,) = verified(broker, "remove_clips", clips=[broker.video, broker.audio], **options)
+    assert op["op"] == "remove" and op["ripple"] is bool(ripple)
+    assert [clip["id"] for clip in op["clips"]] == [broker.video["id"], broker.audio["id"]]
+    if ripple:
+        assert set(broker.reads) == {VIDEO, AUDIO, ("seq1", "video", 1), ("seq1", "audio", 0)}
+    else:
+        assert set(broker.reads) == {VIDEO, AUDIO}
+
+
+@pytest.mark.parametrize("fault", ["tail_not_shifted", "other_track_changed", "source_changed"])
+def test_ripple_unverified_when_readback_disagrees(broker, fault):
+    tail = dict(clip_on(VIDEO, 5, 7), id="tail", idSource="native")
+    broker.before[VIDEO].append(tail)
+    broker.after[VIDEO] = [dict(tail, start=ticks(1), end=ticks(3))]
+    if fault == "tail_not_shifted":
+        broker.after[VIDEO] = [tail]
+    elif fault == "other_track_changed":
+        broker.after[("seq1", "audio", 0)] = []
+    else:
+        broker.after[VIDEO][0]["inPoint"] = ticks(1)
+    result = broker.tool("remove_clips", clips=[broker.video], ripple=True)
+    assert not result["success"] and len(broker.edits) == 1
+    assert result["context"]["outcome"] == "committed_unverified"
+
+
+@pytest.mark.parametrize("ripple", [None, 1, "true"])
+def test_ripple_requires_boolean(broker, ripple):
+    rejected(broker, "remove_clips", clips=[broker.video], ripple=ripple)
+
+
+def test_ripple_rejects_unaligned_selection(broker):
+    broker.before[AUDIO][0] = clip_on(AUDIO, 2, 5)
+    ref = broker.tool("inspect_sequence", sequence="seq1")["context"]["audio_tracks"][1]["clips"][0]
+    rejected(broker, "remove_clips", clips=[broker.video, ref], ripple=True)
+
+
+def test_ripple_respects_selection_and_lock_state(broker):
+    broker.locked = VIDEO
+    rejected(broker, "remove_clips", clips=[broker.video], ripple=True)
+    broker.locked = AUDIO  # Only observed, not a removal target.
+    broker.after[VIDEO] = []
+    verified(broker, "remove_clips", clips=[broker.video], ripple=True)
+
+
+def test_ripple_rejects_overlap_on_selected_track(broker):
+    broker.before[VIDEO].append(dict(clip_on(VIDEO, 4, 7), id="extra", idSource="native"))
+    rejected(broker, "remove_clips", clips=[broker.video], ripple=True)
+
+
+@pytest.mark.parametrize("after_edit", [False, True])
+def test_ripple_requires_complete_track_layout(broker, monkeypatch, after_edit):
+    original = broker.call
+
+    def changed(host, namespace, method, *, args, **kwargs):
+        result = original(host, namespace, method, args=args, **kwargs)
+        if method == "getAudioTracks" and bool(broker.edits) == after_edit:
+            return [*result, {"index": 2}] if after_edit else None
+        return result
+
+    monkeypatch.setattr(broker, "call", changed)
+    broker.after[VIDEO] = []
+    if not after_edit:
+        rejected(broker, "remove_clips", clips=[broker.video], ripple=True)
+        return
+    result = broker.tool("remove_clips", clips=[broker.video], ripple=True)
+    assert not result["success"] and len(broker.edits) == 1
+    assert result["context"]["outcome"] == "committed_unverified"
+    assert "do not retry" in result["prompt"].lower()

@@ -8,7 +8,7 @@ from typing import Any, NamedTuple
 
 from adobe.core.errors import CapabilityError
 from adobe.premiere import Premiere
-from adobe.premiere.session import ClipProxy
+from adobe.premiere.session import ClipProxy, TrackProxy
 
 from . import operations as ops
 from .operations import PremiereOperationError
@@ -84,6 +84,7 @@ class _Timeline:
         self.before = {}
         self.expected = {}
         self.native = {}
+        self.ripple_sequence = None
 
     def track(self, sequence, kind, index):
         if kind not in ("video", "audio"):
@@ -103,13 +104,36 @@ class _Timeline:
         # unknown as unknown and only reject a confirmed lock.
         if matches[0].is_locked is True:
             raise PremiereOperationError(f"Locked {kind} track {index}")
-        self.tracks[key] = matches[0]
+        self._snapshot(key, matches[0])
+        return key
+
+    def _snapshot(self, key, track):
+        self.tracks[key] = track
         self.before[key] = self.read(key)
         self.expected[key] = [state for _, state in self.before[key]]
         self.native[key] = {
             clip.id: state for clip, state in self.before[key] if clip.id_source == "native"
         }
-        return key
+
+    @staticmethod
+    def _track_layout(tracks, kind):
+        if len(tracks) > ops.MAX_TRACKS or any(
+            t.index != index or t.media_type != kind for index, t in enumerate(tracks)
+        ):
+            raise PremiereOperationError(f"Missing or ambiguous {kind} track layout")
+        ids = [t.id if t.id is not None else t.index for t in tracks]
+        if len({str(_id(value, "track id")) for value in ids}) != len(ids):
+            raise PremiereOperationError(f"Ambiguous {kind} track IDs")
+        return {t.index: t.id for t in tracks}
+
+    def strict_tracks(self, sequence, kind):
+        method = "getVideoTracks" if kind == "video" else "getAudioTracks"
+        rows = self.app.invoke("sequence", method, sequence.id)
+        if not isinstance(rows, list) or any(
+            not isinstance(row, dict) or type(row.get("index")) is not int for row in rows
+        ):
+            raise PremiereOperationError("Expected a track array from the requested sequence")
+        return [TrackProxy(self.app, sequence.id, kind, row) for row in rows]
 
     def read(self, key):
         # TrackProxy.clips treats a missing RPC result as an empty track. For an
@@ -165,7 +189,50 @@ class _Timeline:
             raise PremiereOperationError("Destination overlaps another clip")
         self.expected[key].append(state)
 
+    def expect_ripple(self, sequence, selected):
+        intervals = {(state.start, state.end) for _, _, state in selected}
+        lanes = {key for key, _, _ in selected}
+        if len(intervals) != 1 or len(lanes) != len(selected):
+            raise PremiereOperationError(
+                "Ripple removal requires one aligned interval per selected track"
+            )
+        start, end = intervals.pop()
+        self.ripple_sequence = sequence
+        # Include unselected tracks in verification, even if locked. Only selected
+        # tracks are submitted to the bridge and must pass the normal edit guards.
+        for kind in ("video", "audio"):
+            tracks = self.strict_tracks(sequence, kind)
+            group = (sequence.id, kind)
+            before = self.groups.setdefault(group, tracks)
+            if self._track_layout(before, kind) != self._track_layout(tracks, kind):
+                raise PremiereOperationError("Track layout changed during ripple preparation")
+            for track in tracks:
+                key = (*group, track.index)
+                if key not in lanes:
+                    self._snapshot(key, track)
+                elif track.is_locked is True:
+                    raise PremiereOperationError(f"Locked {kind} track {track.index}")
+
+        def shift(state):
+            if state is None or state.end <= start:
+                return state
+            if state.start < end:
+                raise PremiereOperationError(
+                    "Ripple interval overlaps another clip on a selected track"
+                )
+            duration = end - start
+            return state._replace(start=state.start - duration, end=state.end - duration)
+
+        for key in lanes:
+            self.expected[key] = [shift(state) for state in self.expected[key]]
+            self.native[key] = {i: shift(state) for i, state in self.native[key].items()}
+
     def verify(self):
+        if self.ripple_sequence is not None:
+            for (_, kind), before in self.groups.items():
+                after = self.strict_tracks(self.ripple_sequence, kind)
+                if self._track_layout(before, kind) != self._track_layout(after, kind):
+                    raise ValueError(f"Unexpected {kind} track layout after ripple removal")
         seen_native = set()
         for key, expected in self.expected.items():
             observed = self.read(key)
@@ -268,6 +335,7 @@ def _edit(
     target_sequence=None,
     video_track=None,
     audio_track=None,
+    ripple=False,
     expected_project_guid=None,
     expected_project_path=None,
     app_factory=Premiere,
@@ -300,7 +368,9 @@ def _edit(
             timeline.expected[key].remove(state)
             if clip.id_source == "native":
                 timeline.native[key][clip.id] = None
-        edits = [{"op": "remove", "clips": [clip for _, clip, _ in selected], "ripple": False}]
+        if ripple:
+            timeline.expect_ripple(sequence, selected)
+        edits = [{"op": "remove", "clips": [clip for _, clip, _ in selected], "ripple": ripple}]
         return _commit(app, project, sequence, timeline, edits)
 
     primary, _, original = selected[0]
@@ -477,11 +547,19 @@ def copy_clip(
 
 
 def remove_clips(
-    *, clips, expected_project_guid=None, expected_project_path=None, app_factory=Premiere
+    *,
+    clips,
+    ripple=False,
+    expected_project_guid=None,
+    expected_project_path=None,
+    app_factory=Premiere,
 ):
+    if type(ripple) is not bool:
+        raise PremiereOperationError("ripple must be a boolean")
     return _edit(
         "remove",
         clips,
+        ripple=ripple,
         expected_project_guid=expected_project_guid,
         expected_project_path=expected_project_path,
         app_factory=app_factory,

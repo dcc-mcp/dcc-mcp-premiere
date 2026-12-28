@@ -1,4 +1,4 @@
-"""Remove only the supplied clip snapshots in one non-ripple edit."""
+"""Remove only the supplied clip snapshots in one edit, with optional ripple."""
 
 from dcc_mcp_core.skill import skill_entry
 
