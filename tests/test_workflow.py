@@ -199,9 +199,9 @@ def sidecar_call(sidecar_env, monkeypatch):
     scripts = Path(operations.__file__).parent / "skills" / "premiere-project" / "scripts"
     main = runpy.run_path(str(scripts / "build_timeline_from_sidecar.py"))["main"]
 
-    def call(*entries):
-        sidecar = _json(env["tmp"] / "sidecar.json", _sidecar(entries))
-        return main(manifest_path=str(manifest), sidecar_path=str(sidecar), frame_rate=24)
+    def call(*entries, frame_rate=24):
+        sidecar = _json(env["tmp"] / "sidecar.json", _sidecar(entries, frame_rate=frame_rate))
+        return main(manifest_path=str(manifest), sidecar_path=str(sidecar), frame_rate=frame_rate)
 
     return call
 
@@ -227,6 +227,44 @@ def test_sidecar_bounds_native_placement_and_reads_both_tracks(sidecar_call, sid
     for row in result["context"]["placed"]:
         assert row["readback"]["confirmed"] and len(row["readback"]["clips"]) == 2
         assert row["duration_seconds"] == 1
+
+
+@pytest.mark.parametrize("rate", [23.976, 24000 / 1001])
+def test_sidecar_ndf_start_uses_native_frame_ticks(sidecar_call, sidecar_env, rate):
+    seq = sidecar_env["app"].project.active_sequence
+    seq.timebase = "10594584000"
+    sidecar_env["probe"]["frame_rate"] = 24000 / 1001
+    result = sidecar_call(
+        _shot(start="00:00:01:00", duration_seconds=1.001),
+        _shot("v2", "00:00:02:00", duration_seconds=1.001),
+        frame_rate=rate,
+    )
+    assert result["success"], result
+    span = 24 * int(seq.timebase)
+    assert [edit[2]["time"] for edit in seq.edits] == [
+        {"ticks": str(span)},
+        {"ticks": str(2 * span)},
+    ]
+    for index, row in enumerate(result["context"]["placed"], 1):
+        assert row["start_seconds"] == index * span / operations._TICKS_PER_SECOND
+        assert row["readback"]["confirmed"] and len(row["readback"]["clips"]) == 2
+        for clip in row["readback"]["clips"]:
+            assert int(clip["start_ticks"]) == index * span
+            assert int(clip["end_ticks"]) == (index + 1) * span
+            assert (clip["source_in_ticks"], clip["source_out_ticks"]) == ("0", str(span))
+
+
+@pytest.mark.parametrize("start,duration", [("00:00:01:23", 1.001), ("00:00:02:00", 1.0)])
+def test_sidecar_ndf_keeps_overlap_and_duration_checks(sidecar_call, sidecar_env, start, duration):
+    seq = sidecar_env["app"].project.active_sequence
+    seq.timebase = "10594584000"
+    sidecar_env["probe"]["frame_rate"] = 24000 / 1001
+    result = sidecar_call(
+        _shot(start="00:00:01:00", duration_seconds=1.001),
+        _shot("v2", start, duration_seconds=duration),
+        frame_rate=23.976,
+    )
+    assert result["success"] is False and not seq.edits
 
 
 @pytest.mark.parametrize("duration", [0.01, 1.02, 3])

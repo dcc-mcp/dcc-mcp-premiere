@@ -2106,9 +2106,11 @@ def _plan_sidecar_clips(target, clips, frame_rate):
         raise PremiereOperationError("sidecar frame_rate does not match the target sequence")
     occupied = {}
     for clip in clips:
-        start = _read_ticks(clip["start_seconds"])
+        # The declared rate may be rounded (23.976). NDF counts whole target frames.
+        start = clip["start_frame"] * frame
+        clip["start_seconds"] = start / _TICKS_PER_SECOND
         duration = _read_ticks(clip["duration_seconds"])
-        if duration < frame or duration % frame or start % frame:
+        if duration < frame or duration % frame:
             raise PremiereOperationError(
                 f"sidecar start and duration must span whole sequence frames: {clip['entry_id']}"
             )
