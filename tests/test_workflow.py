@@ -397,6 +397,45 @@ def test_sidecar_tolerates_microsecond_probe_duration_quantization(sidecar_call,
     assert too_long["success"] is False
 
 
+def test_sidecar_captions_use_native_sequence_clock(sidecar_call, sidecar_env):
+    seq = sidecar_env["app"].project.active_sequence
+    seq.timebase = "10594584000"
+    sidecar_env["probe"]["frame_rate"] = 24000 / 1001
+    result = sidecar_call(
+        _shot("v1", "01:00:00:00", duration_seconds=1.001),
+        _shot("c1", "01:00:00:00", kind="caption", text="Sync", duration_seconds=1.001),
+        frame_rate=23.976,
+    )
+    assert result["success"], result
+    placed = {row["entry_id"]: row for row in result["context"]["placed"]}
+    assert placed["c1"]["start_seconds"] == placed["v1"]["start_seconds"]
+    assert placed["c1"]["start_seconds"] == pytest.approx(3603.6, abs=1e-9)
+
+
+def test_sidecar_allows_chained_append_tracks_in_one_batch(sidecar_call, sidecar_env):
+    seq = sidecar_env["app"].project.active_sequence
+    # Start with one video track and one audio track so (1, 1) appends track 1
+    # and makes (2, 2) a valid append position for the next entry.
+    del seq.video_tracks[1:]
+    del seq.audio_tracks[1:]
+    orig_insert = seq.insert_project_item
+
+    def append_insert(item, **options):
+        while len(seq.video_tracks) <= options["video_track"]:
+            seq.video_tracks.append(FakeTrack(len(seq.video_tracks), "video"))
+        while len(seq.audio_tracks) <= options["audio_track"]:
+            seq.audio_tracks.append(FakeTrack(len(seq.audio_tracks), "audio"))
+        return orig_insert(item, **options)
+
+    seq.insert_project_item = append_insert
+    result = sidecar_call(
+        _shot("v1", "00:00:00:00", video_track=1, audio_track=1),
+        _shot("v2", "00:00:01:00", video_track=2, audio_track=2),
+    )
+    assert result["success"], result
+    assert len(seq.video_tracks) == 3 and len(seq.audio_tracks) == 3
+
+
 def test_sidecar_places_clips_and_captions_with_timecode_and_source_checks(sidecar_env):
     env = sidecar_env
     manifest = _json(

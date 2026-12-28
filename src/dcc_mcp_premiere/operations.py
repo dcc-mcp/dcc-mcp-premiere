@@ -2130,6 +2130,7 @@ def _plan_sidecar_clips(target, clips, frame_rate, app=None):
     probes = {}
     interpreted_rates = {}
     lanes = {"video": target.video_tracks, "audio": target.audio_tracks}
+    projected_counts = {kind: len(track_list) for kind, track_list in lanes.items()}
     has_dom = app is not None and getattr(app, "dom", None) is not None
     for clip in clips:
         asset = clip["asset"]
@@ -2192,7 +2193,7 @@ def _plan_sidecar_clips(target, clips, frame_rate, app=None):
         ):
             raise PremiereOperationError(f"Cannot confirm sidecar source range: {clip['entry_id']}")
         for kind, index in tracks:
-            if index > len(lanes[kind]):
+            if index > projected_counts[kind]:
                 raise PremiereOperationError(f"sidecar {kind}_track {index} skips tracks")
         clip["tracks"] = tracks
         clip["item_id"] = item.id
@@ -2204,6 +2205,8 @@ def _plan_sidecar_clips(target, clips, frame_rate, app=None):
             raise PremiereOperationError(f"Cannot inspect sidecar target: {exc}") from exc
         if existing:
             raise PremiereOperationError(f"Sidecar source already at target: {clip['entry_id']}")
+        for kind, index in tracks:
+            projected_counts[kind] = max(projected_counts[kind], index + 1)
 
 
 def _place_sidecar_clip(target, entry):
@@ -2298,6 +2301,16 @@ def build_timeline_from_sidecar(
         key=lambda item: (item["start_seconds"], item["entry_id"]),
     )
     _plan_sidecar_clips(target, clips, clean_rate, app=app)
+    try:
+        seq_frame = _frame_ticks(target.timebase)
+    except PremiereOperationError:
+        seq_frame = None
+    if seq_frame is not None and math.isclose(
+        _TICKS_PER_SECOND / seq_frame, clean_rate, rel_tol=1.1e-6
+    ):
+        for entry in entries:
+            if entry["kind"] == "caption":
+                entry["start_seconds"] = entry["start_frame"] * seq_frame / _TICKS_PER_SECOND
 
     ordered = sorted(entries, key=lambda item: (item["start_seconds"], item["entry_id"]))
     placed = []

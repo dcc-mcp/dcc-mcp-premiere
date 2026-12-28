@@ -192,6 +192,9 @@ def validate_timeline_sidecar(data: dict[str, Any], frame_rate: float) -> list[d
             )
         elif kind == "caption":
             text = _require_text(entry.get("text"), f"{prefix}.text", MAX_TEXT_LENGTH)
+            start_frame = _timecode_to_frames(
+                entry.get("start_timecode"), frame_rate, f"{prefix}.start_timecode"
+            )
             entries.append(
                 {
                     "entry_id": entry_id,
@@ -201,9 +204,8 @@ def validate_timeline_sidecar(data: dict[str, Any], frame_rate: float) -> list[d
                     "start_timecode": _require_text(
                         entry.get("start_timecode"), f"{prefix}.start_timecode", 32
                     ),
-                    "start_seconds": timecode_to_seconds(
-                        entry.get("start_timecode"), frame_rate, f"{prefix}.start_timecode"
-                    ),
+                    "start_frame": start_frame,
+                    "start_seconds": start_frame / frame_rate,
                     "duration_seconds": _require_number(
                         entry.get("duration_seconds"), f"{prefix}.duration_seconds", 0.000001
                     ),
