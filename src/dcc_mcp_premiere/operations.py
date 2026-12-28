@@ -2225,9 +2225,13 @@ def _place_sidecar_clip(target, entry):
             command_name="DCC-MCP place sidecar clip",
         )
     except Exception as exc:
-        raise ClipEditError(
-            "unknown", None, f"Sidecar insert outcome unknown: {entry['entry_id']}"
-        ) from exc
+        reason = f"Sidecar insert outcome unknown: {entry['entry_id']}"
+        warning = "failed to restore temporary project item marks"
+        if isinstance(exc, HostScriptError) and warning in str(exc):
+            reason += (
+                f". Premiere {warning}. Check the source item's In/Out points before retrying."
+            )
+        raise ClipEditError("unknown", None, reason) from exc
     readback = _placement_readback(
         result,
         {},

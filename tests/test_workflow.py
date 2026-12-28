@@ -339,6 +339,27 @@ def test_sidecar_stops_after_unverified_write(sidecar_call, sidecar_env, change)
     assert len(sidecar_env["app"].project.active_sequence.edits) == 1
 
 
+@pytest.mark.parametrize("failed", [True, False])
+def test_sidecar_reports_source_mark_restore_failure(
+    sidecar_call, sidecar_env, monkeypatch, failed
+):
+    seq = sidecar_env["app"].project.active_sequence
+    calls = []
+    warning = "failed to restore temporary project item marks"
+
+    def reject(*args, **kwargs):
+        calls.append(kwargs)
+        note = warning if failed else "temporary project item marks were restored"
+        raise operations.HostScriptError(f"Insert failed ({note} (private detail))")
+
+    monkeypatch.setattr(seq, "insert_project_item", reject)
+    result = sidecar_call(_shot(), _shot("v2", "00:00:02:00"))
+    assert not result["success"] and result["context"]["outcome"] == "unknown"
+    assert (warning in result["error"]) is failed
+    assert "private detail" not in json.dumps(result)
+    assert len(calls) == 1
+
+
 def test_sidecar_does_not_reuse_an_existing_placement(sidecar_call, sidecar_env):
     assert sidecar_call(_shot())["success"]
     assert not sidecar_call(_shot())["success"]
