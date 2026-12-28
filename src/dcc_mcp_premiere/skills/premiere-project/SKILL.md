@@ -77,7 +77,9 @@ bridge transaction.
 
 Use `move_clip_to_track` with AdobePy 0.20 or newer to move a normal-speed
 clip without changing its timing. Pass `clip` and `to_track` (a different,
-existing, empty track of the same type, zero-based). For a matching A/V pair,
+existing track of the same type, zero-based). The destination must be free
+for the clip's interval. Other clips may touch either endpoint or occupy
+other times on that track. For a matching A/V pair,
 include both `linked_clip` and `linked_to_track`. For example, pass the V1 and
 A1 snapshots with both destinations set to 1 to move them together to V2/A2.
 The bridge receives one dedicated `moveToTrack` batch in the source sequence.

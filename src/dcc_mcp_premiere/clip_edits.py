@@ -319,8 +319,8 @@ def _edit(
                 )
             index = move_tracks[position]
             dest = timeline.track(sequence, key[1], index)
-            if dest == key or timeline.before[dest]:
-                raise PremiereOperationError("Choose a different existing empty track")
+            if dest == key:
+                raise PremiereOperationError("Choose a different existing track")
             timeline.expected[key].remove(state)
             if clip.id_source == "native":
                 timeline.native[key][clip.id] = None

@@ -1,4 +1,4 @@
-"""Move a normal-speed clip and an optional explicit A/V partner to empty same-type tracks at the same time in one transaction."""
+"""Move a normal-speed clip and an optional explicit A/V partner to existing same-type tracks in one transaction, keeping timing and rejecting overlaps."""
 
 from dcc_mcp_core.skill import skill_entry
 

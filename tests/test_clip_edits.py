@@ -210,10 +210,33 @@ def test_move_to_track_checks_both_destinations_before_writing(broker):
     args = vertical(broker, True)
     broker.before[A1] = [clip_on(A1)]
     rejected(broker, "move_clip_to_track", **args)
-    broker.before[A1] = [clip_on(A1, 8, 12)]  # Even a disjoint resident is not an empty track.
+    broker.before[A1] = [clip_on(A1, 4, 6)]
     rejected(broker, "move_clip_to_track", **args)
     broker.before[A1] = None
     rejected(broker, "move_clip_to_track", **args)
+    broker.before[A1] = []
+    broker.before[V2] = [clip_on(V2, 0, 2)]
+    rejected(broker, "move_clip_to_track", **args)
+
+
+@pytest.mark.parametrize("start, end", [(8, 12), (0, 1), (5, 7)])
+def test_move_to_track_preserves_disjoint_and_adjacent_clips(broker, start, end):
+    args = vertical(broker, True)
+    for lane in (V2, A1):
+        resident = dict(clip_on(lane, start, end), id="resident-" + lane[1], idSource="native")
+        broker.before[lane] = [resident]
+        broker.after[lane].append(resident)
+    ops = verified(broker, "move_clip_to_track", **args)
+    assert [op["op"] for op in ops] == ["moveToTrack", "moveToTrack"]
+
+
+def test_move_to_track_unverified_if_a_resident_disappears(broker):
+    args = vertical(broker, True)
+    broker.before[A1] = [clip_on(A1, 8, 12)]
+    result = broker.tool("move_clip_to_track", **args)
+    assert not result["success"] and len(broker.edits) == 1
+    assert result["context"]["outcome"] == "committed_unverified"
+    assert "do not retry" in result["prompt"].lower()
 
 
 def test_move_to_track_partner_must_be_explicit_and_aligned(broker):
