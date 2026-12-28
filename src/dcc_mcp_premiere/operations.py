@@ -2180,8 +2180,9 @@ def _place_sidecar_clip(target, entry):
             time={"ticks": str(start)},
             video_track=entry["video_track"],
             audio_track=entry["audio_track"],
-            source_in=0,
-            source_out=duration,
+            # Preserve the planned whole-frame span through Premiere's source mark API.
+            source_in={"ticks": "0"},
+            source_out={"ticks": str(entry["end_ticks"] - start)},
             command_name="DCC-MCP place sidecar clip",
         )
     except Exception as exc:

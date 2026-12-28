@@ -167,8 +167,12 @@ def sidecar_env(workflow_env, monkeypatch):
                 continue
             clip = FakeClip(item)
             clip.start = seconds
-            clip.in_point = options.get("source_in", 0)
-            clip.out_point = options.get("source_out", 2)
+            clip.in_point = (
+                operations._read_ticks(options["source_in"]) / operations._TICKS_PER_SECOND
+            )
+            clip.out_point = (
+                operations._read_ticks(options["source_out"]) / operations._TICKS_PER_SECOND
+            )
             clip.end = seconds + clip.out_point - clip.in_point + env.get("drift", 0)
             getattr(seq, kind + "_tracks")[options[kind + "_track"]].clips.append(clip)
         if env.get("disconnect"):
@@ -213,6 +217,35 @@ def _shot(name="v1", start="00:00:00:00", **overrides):
         ),
         **overrides,
     }
+
+
+@pytest.mark.parametrize(
+    "rate,frame,duration,span",
+    [
+        (24, 10_584_000_000, 1, 254_016_000_000),
+        (24, 10_584_000_000, 1 / 24, 10_584_000_000),
+        (23.976, 10_594_584_000, 1.001, 254_270_016_000),
+        (24000 / 1001, 10_594_584_000, 1.001, 254_270_016_000),
+    ],
+)
+def test_sidecar_sends_exact_source_ticks(sidecar_call, sidecar_env, rate, frame, duration, span):
+    seq = sidecar_env["app"].project.active_sequence
+    seq.timebase = str(frame)
+    sidecar_env["probe"]["frame_rate"] = operations._TICKS_PER_SECOND / frame
+    result = sidecar_call(_shot(start="00:00:01:00", duration_seconds=duration), frame_rate=rate)
+    assert result["success"], result
+    ((_, _, options),) = seq.edits
+    assert options["time"] == {"ticks": str(24 * frame)}
+    # A float out point of 1.001 seconds can land one tick short and lose a frame.
+    assert (options["source_in"], options["source_out"]) == ({"ticks": "0"}, {"ticks": str(span)})
+    (placed,) = result["context"]["placed"]
+    assert placed["duration_seconds"] == duration
+    assert placed["readback"]["confirmed"]
+    clips = placed["readback"]["clips"]
+    assert {clip["media_type"] for clip in clips} == {"video", "audio"}
+    for clip in clips:
+        assert (clip["source_in_ticks"], clip["source_out_ticks"]) == ("0", str(span))
+        assert (clip["start_ticks"], clip["end_ticks"]) == (str(24 * frame), str(24 * frame + span))
 
 
 def test_sidecar_bounds_native_placement_and_reads_both_tracks(sidecar_call, sidecar_env):
