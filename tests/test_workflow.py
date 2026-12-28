@@ -359,6 +359,44 @@ def test_sidecar_video_only_and_caption_only(sidecar_call, sidecar_env):
     assert sidecar_call(_shot(kind="caption", text="Title"))["success"]
 
 
+def test_sidecar_uses_interpreted_footage_rate_for_source_checks(
+    sidecar_call, sidecar_env, monkeypatch
+):
+    seq = sidecar_env["app"].project.active_sequence
+    seq.timebase = "10584000000"
+    sidecar_env["app"].dom = object()
+    # 30 fps source conformed to 24 fps in Premiere: 24 encoded frames = 0.8s
+    # encoded, 1.0s interpreted.
+    sidecar_env["probe"].update(frame_rate=30.0, duration_seconds=0.8)
+    monkeypatch.setattr(
+        operations,
+        "get_media_frame_rate",
+        lambda **_kwargs: {"status": "available", "frame_rate": 24.0},
+    )
+    ok = sidecar_call(_shot(duration_seconds=1.0), frame_rate=24)
+    assert ok["success"], ok
+    # A 1/24s single frame is valid at interpreted 24 fps (even though it is 1.25 at 30 fps).
+    one_frame = sidecar_call(_shot("v2", "00:00:02:00", duration_seconds=1 / 24), frame_rate=24)
+    assert one_frame["success"], one_frame
+    # Exceeding the interpreted duration (1.0s) is still rejected.
+    too_long = sidecar_call(
+        _shot("v3", "00:00:03:00", duration_seconds=1.0 + 1 / 24), frame_rate=24
+    )
+    assert too_long["success"] is False
+
+
+def test_sidecar_tolerates_microsecond_probe_duration_quantization(sidecar_call, sidecar_env):
+    seq = sidecar_env["app"].project.active_sequence
+    seq.timebase = "10584000000"
+    # Two frames at 24 fps require 0.08333333333333333s; container probes truncate to 0.083333s.
+    sidecar_env["probe"].update(frame_rate=24.0, duration_seconds=0.083333)
+    ok = sidecar_call(_shot(duration_seconds=2 / 24), frame_rate=24)
+    assert ok["success"], ok
+    # Three frames clearly exceed the two-frame source and are still rejected.
+    too_long = sidecar_call(_shot("v2", "00:00:01:00", duration_seconds=3 / 24), frame_rate=24)
+    assert too_long["success"] is False
+
+
 def test_sidecar_places_clips_and_captions_with_timecode_and_source_checks(sidecar_env):
     env = sidecar_env
     manifest = _json(

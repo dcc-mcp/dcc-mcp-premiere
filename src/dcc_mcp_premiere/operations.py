@@ -2098,7 +2098,7 @@ def _index_manifest_items(
     return project, assets, ids
 
 
-def _plan_sidecar_clips(target, clips, frame_rate):
+def _plan_sidecar_clips(target, clips, frame_rate, app=None):
     if not clips:
         return
     frame = _frame_ticks(target.timebase)
@@ -2128,7 +2128,9 @@ def _plan_sidecar_clips(target, clips, frame_rate):
     # The project-item facade has no source duration. Check each allowlisted
     # source once, before even an earlier caption can change the sequence.
     probes = {}
+    interpreted_rates = {}
     lanes = {"video": target.video_tracks, "audio": target.audio_tracks}
+    has_dom = app is not None and getattr(app, "dom", None) is not None
     for clip in clips:
         asset = clip["asset"]
         path = asset["path"]
@@ -2138,19 +2140,53 @@ def _plan_sidecar_clips(target, clips, frame_rate):
         duration = probe.get("duration_seconds")
         tracks = [k for k in clip["tracks"] if probe.get(k[0] + "_stream")]
         item = asset["item"]
-        rate = probe.get("frame_rate")
+        encoded_rate = probe.get("frame_rate")
+        rate = encoded_rate
+        if probe.get("video_stream") and has_dom and item.id is not None:
+            item_key = str(item.id)
+            if item_key not in interpreted_rates:
+                interpreted = get_media_frame_rate(project_item_id=item.id, app_factory=lambda: app)
+                candidate = (
+                    interpreted.get("frame_rate")
+                    if interpreted.get("status") == "available"
+                    else None
+                )
+                interpreted_rates[item_key] = (
+                    candidate
+                    if isinstance(candidate, (int, float))
+                    and not isinstance(candidate, bool)
+                    and math.isfinite(candidate)
+                    and candidate > 0
+                    else None
+                )
+            if interpreted_rates[item_key] is not None:
+                rate = interpreted_rates[item_key]
         if probe.get("video_stream") and rate:
             frames = rate * clip["duration_seconds"]
             if not math.isfinite(frames) or abs(frames - round(frames)) > 1e-6:
                 raise PremiereOperationError(
                     f"Sidecar duration cuts a source frame: {clip['entry_id']}"
                 )
+        # PyAV (AV_TIME_BASE) and ffprobe (format=duration) both quantize
+        # container durations to microsecond precision (1e-6 s).
+        effective_duration = duration
+        duration_tol = 1e-6
+        if (
+            duration is not None
+            and math.isfinite(duration)
+            and encoded_rate
+            and rate
+            and not math.isclose(encoded_rate, rate, rel_tol=1e-9, abs_tol=1e-9)
+        ):
+            scale = encoded_rate / rate
+            effective_duration = duration * scale
+            duration_tol = 1e-6 * max(1.0, scale)
         if (
             not probe.get("available")
             or not tracks
-            or duration is None
-            or not math.isfinite(duration)
-            or clip["duration_seconds"] > duration
+            or effective_duration is None
+            or not math.isfinite(effective_duration)
+            or clip["duration_seconds"] > effective_duration + duration_tol
             or item.id is None
             or item.is_offline
         ):
@@ -2261,7 +2297,7 @@ def build_timeline_from_sidecar(
         (entry for entry in entries if entry["kind"] == "clip"),
         key=lambda item: (item["start_seconds"], item["entry_id"]),
     )
-    _plan_sidecar_clips(target, clips, clean_rate)
+    _plan_sidecar_clips(target, clips, clean_rate, app=app)
 
     ordered = sorted(entries, key=lambda item: (item["start_seconds"], item["entry_id"]))
     placed = []
