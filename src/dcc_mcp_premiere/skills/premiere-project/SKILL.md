@@ -134,12 +134,19 @@ use explicit item-ID mappings instead. Linked directories and symlinks are
 not followed. An incomplete search (including the 50,000-entry limit) makes
 no writes. At most 100 offline items can be relinked per call.
 
-Before every write, the tool rechecks the item is still offline with its original
-path; if it has changed, the batch stops without modifying that item. Check
-`status`, `verified`, `skipped`, and `not_attempted`. On a host error
-or ambiguous readback, the report also names the `stopped` item. If it was
-attempted it may already have changed: inspect before retrying. This tool
-neither saves the project nor changes the original media files.
+A successful tool call returns a report in `context`. Check `status` for
+`complete` or `incomplete` before assuming that all requested items changed.
+`verified_items` lists each confirmed `project_item_id` and `media_path`. It can
+be empty, even for a complete search with no offline items. A partial report
+retains confirmed items, `skipped` items with reasons, `not_attempted` IDs, and
+`offline_state_unknown_count` when the scan found unknown states.
+
+Before each write the tool checks that the item is still offline at its
+original path. A failed check, host error, or ambiguous readback stops the
+batch. Inspect `stopped.project_item_id` and `stopped.reason`. If
+`stopped.attempted` is true, the item may already have changed. Inspect it
+before retrying. This tool neither saves the project nor changes the
+original media files.
 
 ## Path policy
 

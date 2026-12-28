@@ -1469,3 +1469,93 @@ def test_relink_rechecks_current_item_before_each_write(relink_setup, changed):
     assert report["stopped"]["attempted"] is False
     assert report["verified"] == [{"project_item_id": "a", "media_path": str(target)}]
     assert report["not_attempted"] == ["b", "c"]
+
+
+@pytest.fixture
+def relink_skill(relink_setup, monkeypatch):
+    app, _, _, _ = relink_setup
+    monkeypatch.setattr(operations, "_app", lambda _: app)
+    scripts = Path(operations.__file__).parent / "skills" / "premiere-project" / "scripts"
+    return runpy.run_path(str(scripts / "relink_media.py"))["main"]
+
+
+def test_relink_skill_reports_verified_items_without_claiming_a_postcondition(
+    relink_setup, relink_skill
+):
+    _, _, folder, calls = relink_setup
+    target = folder / "new.mov"
+    target.touch()
+    result = relink_skill(paths_by_id={"a": str(target)})
+    assert calls == [("a", str(target))]
+    assert result["success"] is True
+    assert not result.get("postcondition")
+    assert result["context"] == {
+        "status": "complete",
+        "verified_items": [{"project_item_id": "a", "media_path": str(target)}],
+        "skipped": [],
+        "not_attempted": [],
+    }
+
+
+def test_relink_skill_preserves_partial_search_details(relink_setup, relink_skill):
+    app, _, folder, calls = relink_setup
+    target = folder / "a.mov"
+    target.touch()
+    app.project.root_item.children[2].is_offline = None
+    result = relink_skill(search_dir=str(folder))
+    assert calls == [("a", str(target))]
+    assert result["success"] is True
+    assert result["context"] == {
+        "status": "incomplete",
+        "verified_items": [{"project_item_id": "a", "media_path": str(target)}],
+        "skipped": [{"project_item_id": "b", "reason": "not_found"}],
+        "offline_state_unknown_count": 1,
+        "not_attempted": [],
+    }
+
+
+@pytest.mark.parametrize(("offline", "status"), [(False, "complete"), (True, "incomplete")])
+def test_relink_skill_keeps_empty_verification_list(relink_setup, relink_skill, offline, status):
+    app, _, folder, calls = relink_setup
+    for item in app.project.root_item.children:
+        item.is_offline = offline
+    result = relink_skill(search_dir=str(folder))
+    assert not calls
+    assert result["success"] is True
+    assert result["context"]["status"] == status
+    assert result["context"]["verified_items"] == []
+    assert len(result["context"]["skipped"]) == (3 if offline else 0)
+
+
+def test_relink_skill_keeps_stopped_item_and_never_retries(relink_setup, relink_skill):
+    app, _, folder, calls = relink_setup
+    target = folder / "found.mov"
+    target.touch()
+    change = app.project.change_media_path
+
+    def lose_second_reply(key, path, **kwargs):
+        receipt = change(key, path, **kwargs)
+        if key == "b":
+            raise HostScriptError("lost reply")
+        return receipt
+
+    app.project.change_media_path = lose_second_reply
+    result = relink_skill(paths_by_id={key: str(target) for key in "abc"})
+    assert [key for key, _ in calls] == ["a", "b"]
+    assert result["success"] is True
+    report = result["context"]
+    assert report["status"] == "incomplete"
+    assert report["verified_items"] == [{"project_item_id": "a", "media_path": str(target)}]
+    assert report["stopped"]["project_item_id"] == "b"
+    assert report["stopped"]["attempted"] is True
+    assert "lost reply" in report["stopped"]["reason"]
+    assert report["not_attempted"] == ["c"]
+
+
+def test_relink_skill_preflight_rejection_is_still_an_error(relink_setup, relink_skill):
+    _, _, folder, calls = relink_setup
+    result = relink_skill(search_dir=str(folder), expected_project_guid="wrong")
+    assert not calls
+    assert result["success"] is False
+    assert "not the expected" in result["error"]
+    assert "verified_items" not in result["context"]
