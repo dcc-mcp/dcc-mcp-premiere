@@ -161,6 +161,7 @@ Project and timeline authoring:
 - `overwrite_project_item`
 - `set_clip_range`
 - `move_clip`
+- `move_clip_to_track`
 - `copy_clip`
 - `remove_clips`
 - `build_timeline_from_sidecar`

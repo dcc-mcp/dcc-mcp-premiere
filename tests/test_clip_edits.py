@@ -148,6 +148,155 @@ def test_move_only_explicit_audio_partner(broker):
         assert op["clip"]["inPoint"] == ticks(0) and op["clip"]["outPoint"] == ticks(4)
 
 
+V2 = ("seq1", "video", 1)
+A1 = ("seq1", "audio", 0)
+
+
+def vertical(broker, pair=False):
+    args = {"clip": broker.video, "to_track": 1}
+    broker.after = {VIDEO: [], V2: [clip_on(V2)]}
+    if pair:
+        broker.before[A1] = []
+        broker.after.update({AUDIO: [], A1: [clip_on(A1)]})
+        args.update(linked_clip=broker.audio, linked_to_track=0)
+    broker.reply.update(
+        operations=2 if pair else 1, actionCount=4 if pair else 2, readbackConfirmed=True
+    )
+    return args
+
+
+@pytest.mark.parametrize("pair", [False, True])
+def test_move_to_track_uses_one_dedicated_vertical_batch(broker, pair):
+    args = vertical(broker, pair)
+    broker.unknown_lock = "null"
+    ops = verified(broker, "move_clip_to_track", **args)
+    assert [(op["clip"]["id"], op["toTrack"]) for op in ops] == (
+        [(broker.video["id"], 1), (broker.audio["id"], 0)] if pair else [(broker.video["id"], 1)]
+    )
+    assert all(op["op"] == "moveToTrack" and set(op) == {"op", "clip", "toTrack"} for op in ops)
+    assert set(broker.reads) == set(broker.after)
+
+
+def test_move_to_track_audio_only_accepts_a_new_native_id(broker):
+    broker.before[A1] = []
+    broker.before[AUDIO][0].update(id="source-audio", idSource="native")
+    ref = broker.tool("inspect_sequence", sequence="seq1")["context"]["audio_tracks"][1]["clips"][0]
+    broker.after = {AUDIO: [], A1: [dict(clip_on(A1), id="new-audio", idSource="native")]}
+    broker.reply.update(actionCount=2, readbackConfirmed=True)
+    (op,) = verified(broker, "move_clip_to_track", clip=ref, to_track=0)
+    assert op["clip"]["id"] == "source-audio" and set(broker.reads) == {AUDIO, A1}
+
+
+def test_move_to_track_rejects_other_project_or_stale_clip(broker):
+    args = vertical(broker)
+    rejected(broker, "move_clip_to_track", **args, expected_project_guid="different")
+    broker.before[VIDEO][0].update(projectItemId="another")
+    rejected(broker, "move_clip_to_track", **args)
+
+
+@pytest.mark.parametrize("to_track", [0, -1, True, 1.0, "1", 2, 128])
+def test_move_to_track_rejects_same_invalid_or_absent_track(broker, to_track):
+    rejected(broker, "move_clip_to_track", clip=broker.video, to_track=to_track)
+
+
+@pytest.mark.parametrize("locked", [VIDEO, V2, AUDIO, A1])
+def test_move_to_track_honors_each_confirmed_lock(broker, locked):
+    args = vertical(broker, True)
+    broker.locked = locked
+    rejected(broker, "move_clip_to_track", **args)
+
+
+def test_move_to_track_checks_both_destinations_before_writing(broker):
+    args = vertical(broker, True)
+    broker.before[A1] = [clip_on(A1)]
+    rejected(broker, "move_clip_to_track", **args)
+    broker.before[A1] = [clip_on(A1, 8, 12)]  # Even a disjoint resident is not an empty track.
+    rejected(broker, "move_clip_to_track", **args)
+    broker.before[A1] = None
+    rejected(broker, "move_clip_to_track", **args)
+
+
+def test_move_to_track_partner_must_be_explicit_and_aligned(broker):
+    args = vertical(broker)
+    rejected(broker, "move_clip_to_track", **args, linked_clip=broker.audio)
+    rejected(broker, "move_clip_to_track", **args, linked_to_track=0)
+    broker.before[A1] = []
+    for partner in (
+        broker.video,
+        dict(broker.audio, sequence_id="seq2"),
+        dict(broker.audio, end=ticks(4)),
+    ):
+        rejected(broker, "move_clip_to_track", **args, linked_clip=partner, linked_to_track=0)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"duration": None},
+        {"speed": 2},
+        {"speed": True},
+        {"speed": None},
+        {"speedReversed": True},
+        {"speedReversed": None},
+    ],
+)
+def test_move_to_track_needs_duration_and_known_forward_normal_speed(broker, change):
+    args = vertical(broker, True)
+    broker.before[AUDIO][0].update(change)
+    rejected(broker, "move_clip_to_track", **args)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {},
+        {"readbackConfirmed": False},
+        {"readbackConfirmed": 1},
+        {"readbackConfirmed": "true"},
+        {"readbackConfirmed": True, "actionCount": 1},
+    ],
+)
+def test_move_to_track_requires_positive_native_readback(broker, change):
+    args = vertical(broker)
+    broker.reply.pop("readbackConfirmed")
+    broker.reply.update(change)
+    result = broker.tool("move_clip_to_track", **args)
+    assert not result["success"] and len(broker.edits) == 1
+    assert result["context"]["outcome"] == "committed_unverified"
+    assert "do not retry" in result["prompt"].lower()
+
+
+@pytest.mark.parametrize("fault", ["original", "missing", "timing", "speed", "source", "reversed"])
+def test_move_to_track_checks_independent_track_contents(broker, fault):
+    args = vertical(broker, True)
+    if fault == "original":
+        broker.after[AUDIO] = broker.before[AUDIO]
+    elif fault == "missing":
+        broker.after[V2] = []
+    else:
+        broker.after[A1][0].update(
+            {
+                "timing": {"end": ticks(4)},
+                "speed": {"speed": 0.5},
+                "source": {"projectItemId": "wrong"},
+                "reversed": {"speedReversed": True},
+            }[fault]
+        )
+    result = broker.tool("move_clip_to_track", **args)
+    assert not result["success"] and len(broker.edits) == 1
+    assert result["context"]["outcome"] == "committed_unverified"
+    assert "do not retry" in result["prompt"].lower()
+
+
+def test_move_to_track_lost_reply_is_unknown(broker):
+    args = vertical(broker)
+    broker.reply = BrokerTimeout("lost reply")
+    result = broker.tool("move_clip_to_track", **args)
+    assert not result["success"] and len(broker.edits) == 1
+    assert result["context"]["outcome"] == "unknown"
+    assert "do not retry" in result["prompt"].lower()
+
+
 def test_copy_uses_target_sequence_and_relative_offsets(broker):
     broker.after[TARGET] = [clip_on(TARGET, 6, 10)]
     (op,) = verified(

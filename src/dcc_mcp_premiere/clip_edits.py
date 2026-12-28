@@ -244,6 +244,11 @@ def _commit(app, project, sequence, timeline, edits):
             != ops._comparable_path(project.path)
         ):
             raise ValueError("Incomplete or inconsistent edit receipt")
+        # Each explicit media type contributes one vertical copy and one removal.
+        if edits[0]["op"] == "moveToTrack" and (
+            result.get("readbackConfirmed") is not True or result["actionCount"] != 2 * len(edits)
+        ):
+            raise ValueError("Bridge did not confirm the cross-track move")
         timeline.verify()
         if not ops._same_project(app.project, project.guid, project.path):
             raise ValueError("Active project changed during verification")
@@ -257,6 +262,7 @@ def _edit(
     action,
     refs,
     *,
+    move_tracks=None,
     start=None,
     ranges=None,
     target_sequence=None,
@@ -303,6 +309,26 @@ def _edit(
             raise PremiereOperationError(
                 "Linked clips must match the other media type, item and ranges"
             )
+    if action == "moveToTrack":
+        edits = []
+        for position, (key, clip, state) in enumerate(selected):
+            playback = _playback(clip)
+            if playback != (1, False) or clip.duration is None:
+                raise PremiereOperationError(
+                    "Moving between tracks requires a known duration and normal forward playback"
+                )
+            index = move_tracks[position]
+            dest = timeline.track(sequence, key[1], index)
+            if dest == key or timeline.before[dest]:
+                raise PremiereOperationError("Choose a different existing empty track")
+            timeline.expected[key].remove(state)
+            if clip.id_source == "native":
+                timeline.native[key][clip.id] = None
+            timeline.add(dest, state)
+            timeline.copies[dest, state] = playback
+            edits.append({"op": "moveToTrack", "clip": clip, "toTrack": index})
+        return _commit(app, project, sequence, timeline, edits)
+
     destinations = {"video": video_track, "audio": audio_track}
     for kind, index in destinations.items():
         if index is not None and not any(key[1] == kind for key, _, _ in selected):
@@ -392,6 +418,33 @@ def move_clip(
         "move",
         _selection(clip, linked_clips),
         start=ops._number(start, "start"),
+        expected_project_guid=expected_project_guid,
+        expected_project_path=expected_project_path,
+        app_factory=app_factory,
+    )
+
+
+def move_clip_to_track(
+    *,
+    clip,
+    to_track,
+    linked_clip=None,
+    linked_to_track=None,
+    expected_project_guid=None,
+    expected_project_path=None,
+    app_factory=Premiere,
+):
+    if (linked_clip is None) != (linked_to_track is None):
+        raise PremiereOperationError("Supply linked_clip and linked_to_track together")
+    refs = [clip]
+    tracks = [to_track]
+    if linked_clip is not None:
+        refs.append(linked_clip)
+        tracks.append(linked_to_track)
+    return _edit(
+        "moveToTrack",
+        refs,
+        move_tracks=tracks,
         expected_project_guid=expected_project_guid,
         expected_project_path=expected_project_path,
         app_factory=app_factory,

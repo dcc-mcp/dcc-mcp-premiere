@@ -75,6 +75,14 @@ Manually confirm that all source and destination tracks are unlocked before
 editing. Avoid concurrent edits because destination checks happen before the
 bridge transaction.
 
+Use `move_clip_to_track` with AdobePy 0.20 or newer to move a normal-speed
+clip without changing its timing. Pass `clip` and `to_track` (a different,
+existing, empty track of the same type, zero-based). For a matching A/V pair,
+include both `linked_clip` and `linked_to_track`. For example, pass the V1 and
+A1 snapshots with both destinations set to 1 to move them together to V2/A2.
+The bridge receives one dedicated `moveToTrack` batch in the source sequence.
+Check locks as above. Use `move_clip` for a same-track time change.
+
 Each call submits one batch. `verified` means the affected tracks matched
 the plan. For `committed_unverified` the bridge committed but verification
 failed. For `unknown` a commit cannot be established. In either case, do
