@@ -2,6 +2,21 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.13.0](https://github.com/dcc-mcp/dcc-mcp-premiere/compare/v0.12.0...v0.13.0) (2026-12-28)
+
+
+### Features
+
+* move clips atomically between existing Premiere tracks ([8238b75](https://github.com/dcc-mcp/dcc-mcp-premiere/commit/8238b7598fb074a78c7835db9a70606743b527b3))
+* move explicit Premiere clips to empty tracks in one transaction ([b97c28c](https://github.com/dcc-mcp/dcc-mcp-premiere/commit/b97c28c3aa84ef38371156d187eac065ce146b53))
+* support opt-in ripple removal for aligned Premiere clips ([#78](https://github.com/dcc-mcp/dcc-mcp-premiere/issues/78)) ([865a481](https://github.com/dcc-mcp/dcc-mcp-premiere/commit/865a48178831d69e57fccd1983cbe4aec0f17289))
+
+
+### Bug Fixes
+
+* allow disjoint clips on Premiere cross-track destinations ([cd18213](https://github.com/dcc-mcp/dcc-mcp-premiere/commit/cd1821395a863e914cf4431c9f821a263df3d78f))
+* keep Premiere relink items out of the verified postcondition ([2419cb5](https://github.com/dcc-mcp/dcc-mcp-premiere/commit/2419cb57082b67ac070e42ad08f9cc102efac0d7))
+
 ## [0.12.0](https://github.com/dcc-mcp/dcc-mcp-premiere/compare/v0.11.0...v0.12.0) (2026-12-27)
 
 
