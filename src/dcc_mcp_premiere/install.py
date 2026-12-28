@@ -46,12 +46,12 @@ from .runtime import probe_premiere
 # MIN_CORE_VERSION is imported from `.core_compat`, which derives it from the
 # symbols this adapter imports rather than restating it here.
 MIN_PREMIERE_VERSION = "25.6.0"
-ADOBEPY_RUNTIME_VERSION = "0.18.0"
+ADOBEPY_RUNTIME_VERSION = "0.20.0"
 ADOBEPY_WINDOWS_URL = (
     "https://github.com/dcc-mcp/adobepy/releases/download/"
-    "adobepy-v0.18.0/adobepy-0.18.0-windows-x64.zip"
+    "adobepy-v0.20.0/adobepy-0.20.0-windows-x64.zip"
 )
-ADOBEPY_WINDOWS_SHA256 = "db3376c35ffbf94e44033cac655ec47c2354714004b6e068d601ced42de308dc"
+ADOBEPY_WINDOWS_SHA256 = "471ef19811e7fdd98b7aac3ccad724a5ad9e43819d10c798c428b2c5a337699e"
 MAX_ARCHIVE_BYTES = 16 * 1024 * 1024
 MAX_ARCHIVE_FILES = 1_000
 MAX_EXTRACTED_BYTES = 128 * 1024 * 1024

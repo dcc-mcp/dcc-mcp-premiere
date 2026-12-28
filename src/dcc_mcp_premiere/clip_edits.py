@@ -278,7 +278,7 @@ def _edit(
         app.require_method("clip", "edit")
     except CapabilityError as error:
         raise PremiereOperationError(
-            "Clip edits require an AdobePy 0.18 Premiere bridge"
+            "Clip edits require an AdobePy 0.18 or newer Premiere bridge"
         ) from error
     project = ops._guarded_project(app, *guards)
     if not all(isinstance(v, str) and v.strip() for v in (project.guid, project.path)):
