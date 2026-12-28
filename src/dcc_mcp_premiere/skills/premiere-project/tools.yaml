@@ -329,6 +329,31 @@ tools:
     affinity: any
     timeout_hint_secs: 60
     source_file: scripts/move_clip.py
+  - name: move_clip_to_track
+    description: Move a normal-speed clip and an optional explicit A/V partner to existing same-type tracks in one transaction, keeping timing and rejecting overlaps.
+    input_schema:
+      type: object
+      required: [clip, to_track]
+      properties:
+        expected_project_guid: {type: string, minLength: 1, maxLength: 256, description: "Refuse (changing nothing) unless the active project has this guid (from inspect_project)."}
+        expected_project_path: {type: string, minLength: 1, maxLength: 4096, description: "Refuse (changing nothing) unless the active project is this .prproj."}
+        clip: {type: object, required: [sequence_id, media_type, track, id, project_item_id, start, end, in_point, out_point], description: "Pass a complete clip object from inspect_sequence."}
+        to_track: {type: integer, minimum: 0, maximum: 127, description: "Zero-based index of an existing same-type track with no overlap during the clip's interval."}
+        linked_clip: {type: object, required: [sequence_id, media_type, track, id, project_item_id, start, end, in_point, out_point], description: "Optional matching opposite-media snapshot. Requires linked_to_track."}
+        linked_to_track: {type: integer, minimum: 0, maximum: 127, description: "Existing zero-based destination for linked_clip with no overlap. Supply both together."}
+      additionalProperties: false
+    annotations:
+      read_only_hint: false
+      destructive_hint: true
+      idempotent_hint: false
+      open_world_hint: false
+    read_only: false
+    destructive: true
+    idempotent: false
+    execution: sync
+    affinity: any
+    timeout_hint_secs: 60
+    source_file: scripts/move_clip_to_track.py
   - name: copy_clip
     description: Copy explicit clips to free tracks at a start time in seconds, optionally in another sequence.
     input_schema:

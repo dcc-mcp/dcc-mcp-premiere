@@ -60,7 +60,7 @@ def test_published_adobepy_sdk_performs_real_version_rpc():
 
     from adobe.core import BrokerClient
 
-    assert importlib.metadata.version("adobepy") == "0.18.0"
+    assert importlib.metadata.version("adobepy") == "0.20.0"
     requests = []
 
     class TransportClient(BrokerClient):

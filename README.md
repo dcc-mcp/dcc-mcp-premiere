@@ -90,7 +90,7 @@ Follow the [installation and lifecycle guide](https://github.com/dcc-mcp/dcc-mcp
 adapter and generated UXP bridge. Configure the same private `ADOBEPY_TOKEN`
 in the environment for the adapter and bridge; do not put it on a command line.
 
-This source tree declares `adobepy==0.18.0` and `dcc-mcp-core>=0.22.2,!=0.22.5,<1.0.0`.
+This source tree declares `adobepy==0.20.0` and `dcc-mcp-core>=0.22.2,!=0.22.5,<1.0.0`.
 These match the compatibility declaration in the bundled `premiere-project` Skill.
 
 For development or an Internal deployment with an approved prebuilt UXP bridge,
@@ -161,6 +161,7 @@ Project and timeline authoring:
 - `overwrite_project_item`
 - `set_clip_range`
 - `move_clip`
+- `move_clip_to_track` (same timing, existing same-type track with no overlap)
 - `copy_clip`
 - `remove_clips`
 - `build_timeline_from_sidecar`

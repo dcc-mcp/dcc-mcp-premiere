@@ -288,7 +288,7 @@ def test_install_dry_run_is_non_mutating_and_reports_complete_plan(tmp_path, mon
     assert report["premiere_version"] == "25.6.0"
     assert report["uxp_manifest_version"] == 5
     assert report["uxp_min_version"] == "25.6.0"
-    assert report["adobepy_runtime_version"] == "0.18.0"
+    assert report["adobepy_runtime_version"] == "0.20.0"
     assert report["token_configured"] is True
     assert report["next_steps"][0]["command"][-2:] == ["--json", "--yes"]
     assert not install_root.exists()
@@ -997,14 +997,14 @@ def _stub_new_runtime_download(monkeypatch):
         runtime = destination / "staged-runtime"
         cli = runtime / "bin" / "adobepy.exe"
         cli.parent.mkdir(parents=True)
-        cli.write_bytes(b"new 0.18.0 runtime")
+        cli.write_bytes(b"new 0.20.0 runtime")
         return runtime, cli
 
     monkeypatch.setattr(installer, "_download_runtime", download)
     monkeypatch.setattr(installer, "_extract_runtime", extract)
 
 
-@pytest.mark.parametrize("version", ["0.12.0", "0.17.0"])
+@pytest.mark.parametrize("version", ["0.12.0", "0.17.0", "0.18.0", "0.19.0"])
 def test_legacy_runtime_receipt_upgrades_to_current(tmp_path, monkeypatch, version):
     install_root, _host, common = _prepared_installation(tmp_path, monkeypatch)
     legacy, legacy_cli = _mark_legacy_runtime_as_receipted(install_root, monkeypatch, version)
@@ -1047,7 +1047,7 @@ def test_upgrade_retires_receipted_legacy_runtime_with_a_missing_file(tmp_path, 
     assert not legacy.exists()
     assert not missing.exists()
     target = installer.runtime_path(install_root)
-    assert (target / "bin" / "adobepy.exe").read_bytes() == b"new 0.18.0 runtime"
+    assert (target / "bin" / "adobepy.exe").read_bytes() == b"new 0.20.0 runtime"
     receipt = json.loads(installer.receipt_path(install_root).read_text(encoding="utf-8"))
     assert receipt["runtime_owned"] is True
     assert Path(receipt["runtime_path"]) == target
@@ -1091,7 +1091,7 @@ def test_legacy_upgrade_refuses_existing_unknown_new_runtime_directory(tmp_path,
     assert not (new_runtime / "bin").exists()
 
 
-@pytest.mark.parametrize("version", ["0.12.0", "0.17.0"])
+@pytest.mark.parametrize("version", ["0.12.0", "0.17.0", "0.18.0", "0.19.0"])
 def test_failed_legacy_upgrade_restores_the_install(tmp_path, monkeypatch, version):
     install_root, _host, common = _prepared_installation(tmp_path, monkeypatch)
     legacy, legacy_cli = _mark_legacy_runtime_as_receipted(install_root, monkeypatch, version)
@@ -1597,7 +1597,7 @@ def test_bridge_stage_pins_subprocess_cwd_to_cli_parent_ignoring_caller_checkout
     old_main_js = b"legacy 0.12 bridge sentinel"
     (old_bridge / "dist" / "main.js").write_bytes(old_main_js)
 
-    runtime_root = tmp_path / "adobepy-0.18.0-windows-x64"
+    runtime_root = tmp_path / "adobepy-0.20.0-windows-x64"
     cli = runtime_root / "bin" / "adobepy.exe"
     cli.parent.mkdir(parents=True)
     cli.write_bytes(b"managed cli")
