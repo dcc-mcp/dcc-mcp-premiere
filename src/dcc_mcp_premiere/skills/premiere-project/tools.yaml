@@ -404,6 +404,171 @@ tools:
     affinity: any
     timeout_hint_secs: 60
     source_file: scripts/remove_clips.py
+  - name: list_video_transitions
+    description: List native video transition match names available in Premiere. This does not enumerate applied transitions.
+    input_schema:
+      type: object
+      properties:
+        offset: {type: integer, minimum: 0, maximum: 1000000, default: 0}
+        limit: {type: integer, minimum: 1, maximum: 1000, default: 200}
+      additionalProperties: false
+    annotations:
+      read_only_hint: true
+      destructive_hint: false
+      idempotent_hint: true
+      open_world_hint: false
+    read_only: true
+    destructive: false
+    idempotent: true
+    execution: sync
+    affinity: any
+    timeout_hint_secs: 30
+    source_file: scripts/list_video_transitions.py
+  - name: set_video_transition
+    description: Add or replace a native video transition at one clip edge in a single transaction. Only track totals can be read back. Verify the cut visually.
+    input_schema:
+      type: object
+      required: [clip, position, match_name]
+      properties:
+        expected_project_guid: {type: string, minLength: 1, maxLength: 256, description: "Refuse (changing nothing) unless the active project has this guid (from inspect_project)."}
+        expected_project_path: {type: string, minLength: 1, maxLength: 4096, description: "Refuse (changing nothing) unless the active project is this .prproj."}
+        clip: {type: object, required: [sequence_id, media_type, track, id, project_item_id, start, end, in_point, out_point], description: "Pass a complete video clip object from inspect_sequence."}
+        position: {type: string, enum: [start, end], description: "Edge of the selected video clip."}
+        match_name: {type: string, minLength: 1, maxLength: 512, description: "Exact name from list_video_transitions."}
+        duration_frames: {type: integer, minimum: 1, maximum: 9007199254740991, description: "Optional whole sequence frames for a new transition. Omit for replacement so Premiere retains native behavior."}
+        force_single_sided: {type: boolean, description: "Set true for a single-sided transition. Otherwise require a touching clip on the same track."}
+        alignment: {type: number, minimum: 0, maximum: 1, description: "Optional native value for a new transition. Omit for replacement."}
+      additionalProperties: false
+    annotations:
+      read_only_hint: false
+      destructive_hint: true
+      idempotent_hint: false
+      open_world_hint: false
+    read_only: false
+    destructive: true
+    idempotent: false
+    execution: sync
+    affinity: any
+    timeout_hint_secs: 60
+    source_file: scripts/set_video_transition.py
+  - name: remove_video_transition
+    description: Remove a native video transition at one clip edge in a single transaction. Only track totals can be read back. Verify the cut visually.
+    input_schema:
+      type: object
+      required: [clip, position]
+      properties:
+        expected_project_guid: {type: string, minLength: 1, maxLength: 256, description: "Refuse (changing nothing) unless the active project has this guid (from inspect_project)."}
+        expected_project_path: {type: string, minLength: 1, maxLength: 4096, description: "Refuse (changing nothing) unless the active project is this .prproj."}
+        clip: {type: object, required: [sequence_id, media_type, track, id, project_item_id, start, end, in_point, out_point], description: "Pass a complete video clip object from inspect_sequence."}
+        position: {type: string, enum: [start, end], description: "Edge of the selected video clip."}
+      additionalProperties: false
+    annotations:
+      read_only_hint: false
+      destructive_hint: true
+      idempotent_hint: false
+      open_world_hint: false
+    read_only: false
+    destructive: true
+    idempotent: false
+    execution: sync
+    affinity: any
+    timeout_hint_secs: 60
+    source_file: scripts/remove_video_transition.py
+  - name: list_keyframes
+    description: Read native scalar or PointF keyframes on one clip parameter. Returns exact source ticks, component and parameter identities, and whether interpolation can be verified.
+    input_schema:
+      type: object
+      required: [clip, component_index, param_index]
+      properties:
+        clip: {type: object, required: [sequence_id, media_type, track, id, project_item_id, start, end, in_point, out_point], description: "Pass a complete video or audio clip object from inspect_sequence."}
+        component_index: {type: integer, minimum: 0, maximum: 9999, description: "Zero-based component index."}
+        param_index: {type: integer, minimum: 0, maximum: 9999, description: "Zero-based parameter index."}
+      additionalProperties: false
+    annotations:
+      read_only_hint: true
+      destructive_hint: false
+      idempotent_hint: true
+      open_world_hint: false
+    read_only: true
+    destructive: false
+    idempotent: true
+    execution: sync
+    affinity: any
+    timeout_hint_secs: 60
+    source_file: scripts/list_keyframes.py
+  - name: set_keyframes
+    description: Upsert scalar or PointF keyframes on one clip parameter in one native transaction. Use fresh identities and exact tick strings. Source time is native; sequence or clip-offset ticks require verified normal playback. Point interpolation may not be verifiable.
+    input_schema:
+      type: object
+      required: [clip, component_index, param_index, expected_match_name, expected_param_display_name, time_space, keyframes]
+      properties:
+        expected_project_guid: {type: string, minLength: 1, maxLength: 256, description: "Refuse (changing nothing) unless the active project has this guid (from inspect_project)."}
+        expected_project_path: {type: string, minLength: 1, maxLength: 4096, description: "Refuse (changing nothing) unless the active project is this .prproj."}
+        clip: {type: object, required: [sequence_id, media_type, track, id, project_item_id, start, end, in_point, out_point], description: "Pass a complete video or audio clip object from inspect_sequence."}
+        component_index: {type: integer, minimum: 0, maximum: 9999}
+        param_index: {type: integer, minimum: 0, maximum: 9999}
+        expected_match_name: {type: string, minLength: 1, maxLength: 512, description: "Exact component matchName returned by list_keyframes."}
+        expected_param_display_name: {type: string, maxLength: 512, description: "Exact raw parameter displayName returned by list_keyframes; empty or whitespace names are valid."}
+        time_space: {type: string, enum: [source, sequence, clip_offset], description: "All times are decimal tick strings in this space; source is Premiere's native coordinate."}
+        keyframes:
+          type: array
+          minItems: 1
+          maxItems: 10000
+          items:
+            type: object
+            required: [time_ticks]
+            properties:
+              time_ticks: {type: string, pattern: '^(0|[1-9][0-9]{0,18})$'}
+              value: {oneOf: [{type: number}, {type: array, minItems: 2, maxItems: 2, items: {type: number}}]}
+              interpolation: {type: string, enum: [linear, hold, bezier]}
+            anyOf: [{required: [value]}, {required: [interpolation]}]
+            additionalProperties: false
+        enable_time_varying: {type: boolean, default: false}
+        clear_range: {type: array, minItems: 2, maxItems: 2, items: {type: string, pattern: '^(0|[1-9][0-9]{0,18})$'}, description: "Optional half-open [start, end) range cleared in the same transaction; requested upserts are retained."}
+      additionalProperties: false
+    annotations:
+      read_only_hint: false
+      destructive_hint: true
+      idempotent_hint: false
+      open_world_hint: false
+    read_only: false
+    destructive: true
+    idempotent: false
+    execution: sync
+    affinity: any
+    timeout_hint_secs: 60
+    source_file: scripts/set_keyframes.py
+  - name: remove_keyframes
+    description: Remove exact keyframes or a half-open tick range on one clip parameter in one native transaction. Use a fresh clip and parameter identity. Animation may only be disabled when no keys remain.
+    input_schema:
+      type: object
+      required: [clip, component_index, param_index, expected_match_name, expected_param_display_name, time_space]
+      properties:
+        expected_project_guid: {type: string, minLength: 1, maxLength: 256, description: "Refuse (changing nothing) unless the active project has this guid (from inspect_project)."}
+        expected_project_path: {type: string, minLength: 1, maxLength: 4096, description: "Refuse (changing nothing) unless the active project is this .prproj."}
+        clip: {type: object, required: [sequence_id, media_type, track, id, project_item_id, start, end, in_point, out_point], description: "Pass a complete video or audio clip object from inspect_sequence."}
+        component_index: {type: integer, minimum: 0, maximum: 9999}
+        param_index: {type: integer, minimum: 0, maximum: 9999}
+        expected_match_name: {type: string, minLength: 1, maxLength: 512}
+        expected_param_display_name: {type: string, maxLength: 512}
+        time_space: {type: string, enum: [source, sequence, clip_offset]}
+        time_ticks: {type: array, minItems: 1, maxItems: 10000, uniqueItems: true, items: {type: string, pattern: '^(0|[1-9][0-9]{0,18})$'}, description: "Exact distinct existing times. Mutually exclusive with time_range."}
+        time_range: {type: array, minItems: 2, maxItems: 2, items: {type: string, pattern: '^(0|[1-9][0-9]{0,18})$'}, description: "Half-open [start, end). Mutually exclusive with time_ticks."}
+        disable_time_varying: {type: boolean, default: false}
+      oneOf: [{required: [time_ticks]}, {required: [time_range]}]
+      additionalProperties: false
+    annotations:
+      read_only_hint: false
+      destructive_hint: true
+      idempotent_hint: false
+      open_world_hint: false
+    read_only: false
+    destructive: true
+    idempotent: false
+    execution: sync
+    affinity: any
+    timeout_hint_secs: 60
+    source_file: scripts/remove_keyframes.py
   - name: create_marker
     description: Create one typed marker on a sequence at an explicit non-negative time.
     input_schema:

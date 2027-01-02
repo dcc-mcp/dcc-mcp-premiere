@@ -60,7 +60,7 @@ def test_published_adobepy_sdk_performs_real_version_rpc():
 
     from adobe.core import BrokerClient
 
-    assert importlib.metadata.version("adobepy") == "0.20.0"
+    assert importlib.metadata.version("adobepy") == "0.25.0"
     requests = []
 
     class TransportClient(BrokerClient):
@@ -82,3 +82,12 @@ def test_published_adobepy_sdk_performs_real_version_rpc():
     assert status.ready is True
     assert status.version == "25.6.0"
     assert len(requests) == 1
+
+
+def test_probe_rejects_stale_transition_or_keyframe_bridge():
+    for namespace, method in [("transition", "addVideo"), ("keyframe", "set")]:
+        capabilities = complete_capabilities()
+        capabilities["methods"][namespace].remove(method)
+        client = FakeClient([{"target": "default", "capabilities": capabilities}])
+        status = probe_premiere(client=client, app_factory=lambda **_kwargs: None)
+        assert not status.ready and f"{namespace}.{method}" in status.reason

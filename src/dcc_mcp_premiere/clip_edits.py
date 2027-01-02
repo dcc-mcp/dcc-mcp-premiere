@@ -76,8 +76,9 @@ def _playback(clip):
 class _Timeline:
     """Read each involved track once, then compare its complete expected contents once."""
 
-    def __init__(self, app):
+    def __init__(self, app, *, require_unlocked=True):
         self.app = app
+        self.require_unlocked = require_unlocked
         self.copies = {}
         self.groups = {}
         self.tracks = {}
@@ -102,7 +103,7 @@ class _Timeline:
             raise PremiereOperationError(f"Missing or ambiguous {kind} track {index}")
         # Older Premiere UXP hosts do not expose track lock state. Preserve
         # unknown as unknown and only reject a confirmed lock.
-        if matches[0].is_locked is True:
+        if self.require_unlocked and matches[0].is_locked is True:
             raise PremiereOperationError(f"Locked {kind} track {index}")
         self._snapshot(key, matches[0])
         return key

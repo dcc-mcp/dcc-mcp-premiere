@@ -30,6 +30,8 @@ REQUIRED_METHODS: Mapping[str, tuple[str, ...]] = {
     ),
     "track": ("getClips",),
     "clip": ("getSelected",),
+    "transition": ("listVideoMatchNames", "addVideo", "removeVideo"),
+    "keyframe": ("list", "set", "remove"),
     "marker": ("getMarkers", "create"),
     "encoder": ("getManager", "getPresets", "getExportFileExtension", "exportSequence"),
     "export": ("getExporter", "exportFrame"),

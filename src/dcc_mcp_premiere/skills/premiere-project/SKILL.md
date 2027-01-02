@@ -5,7 +5,7 @@ description: >-
   sequences, edits, markers, saves, frames, and AME export jobs through the
   official UXP-backed typed facade. Not for raw JavaScript execution.
 license: MIT
-compatibility: "Premiere Pro 25.6+ UXP; adobepy 0.20.0; dcc-mcp-core >=0.22.2,!=0.22.5,<1.0.0"
+compatibility: "Premiere Pro 25.6+ UXP; adobepy 0.25.0; dcc-mcp-core >=0.22.2,!=0.22.5,<1.0.0"
 allowed-tools: Python
 metadata:
   dcc-mcp:
@@ -94,6 +94,30 @@ the plan. For `committed_unverified` the bridge committed but verification
 failed. For `unknown` a commit cannot be established. In either case, do
 not retry automatically. Check `host_result` and inspect the timeline again.
 
+## Native video transitions
+
+These optional tools need transition support in both AdobePy and the UXP
+bridge. The matching AdobePy 0.25.0 bridge provides these methods. Use a saved project, both
+project guards and a fresh video clip snapshot as above. Manually check the
+track when lock state is unknown. Audio transitions are unsupported.
+
+- `list_video_transitions` pages through available types. Use an exact
+  `match_name` from `match_names`.
+- `set_video_transition` adds or replaces at the clip's `start` or `end`
+  in one transaction. For a new transition, supply `duration_frames` as whole
+  sequence frames and optionally an `alignment` in [0, 1]. For replacement,
+  omit both; Premiere handles existing duration and alignment. Both clips
+  must touch unless `force_single_sided=true` for an isolated edge. Omitted
+  options are not set. Check the exact edge in Premiere.
+- `remove_video_transition` takes the same `clip` and `position`.
+
+`committed` acknowledges the transaction with plausible track totals and
+unchanged clip ranges. Replacement can leave the count unchanged. The
+bridge cannot confirm which edge changed, the type, duration or alignment.
+Verify the cut visually or export sample frames. On `unknown` or
+`committed_unverified`, inspect the timeline before taking any action.
+Never retry automatically.
+
 ## Recommended flow
 
 1. Call `get_status`, then `inspect_project`. To switch projects, pass an existing
@@ -173,3 +197,30 @@ path separator and defaults to the current user's home directory.
 Existing outputs require `overwrite=true`; missing output parents require
 `create_parents=true`. The public tools never expose raw JavaScript, `evalJs`,
 shell commands, or arbitrary UXP calls.
+
+## Native clip keyframes
+
+Use a fresh exact clip snapshot from `inspect_sequence`. Component and parameter
+indices are zero-based, and `list_keyframes` returns the actual native component
+`matchName`, parameter `displayName` (possibly empty or localized), keyframes,
+and interpolation visibility. Use those exact names for writes. For a saved
+project, supply both project guards from `inspect_project`. Do not infer an
+unknown track lock state as unlocked; manually inspect the track before writing.
+
+`set_keyframes` expects rows with `time_ticks` and a finite scalar or two-number
+`value` and/or `interpolation` (linear, hold, bezier). All times are exact
+non-negative decimal tick strings, not floats; Premiere uses 254016000000
+ticks/second. Specify `time_space`: source (native), sequence, or clip_offset.
+The latter two translate through a fresh normal-speed, non-reversed clip
+snapshot; use source time for speed changes, reverse playback, unknown speed,
+or concurrently edited clips. `clear_range` and `remove_keyframes.time_range`
+are half-open [start, end); exact removal uses `time_ticks` instead. No automatic
+retry, hidden second transaction or undo is performed.
+
+The bridge rejects unsupported combinations, including new HOLD keys in a
+multi-key batch and value-only changes where the old interpolation is unknown.
+PointF interpolation readback is not supported on Premiere 25.6.3; never treat
+an unverified change as confirmed. `verified` means the SDK confirmed its
+keyframe readback and the adapter verified the requested data and unchanged
+clip ranges; `no_change` means the SDK reported no transaction with confirmed
+readback. For `unknown` / `committed_unverified`, inspect before editing.
