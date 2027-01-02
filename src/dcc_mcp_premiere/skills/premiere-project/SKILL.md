@@ -213,7 +213,10 @@ non-negative decimal tick strings, not floats; Premiere uses 254016000000
 ticks/second. Specify `time_space`: source (native), sequence, or clip_offset.
 The latter two translate through a fresh normal-speed, non-reversed clip
 snapshot with exact, named native tick strings for all four clip boundaries;
-missing, seconds-only, or contradictory boundaries reject translated writes.
+missing, seconds-only, or contradictory boundaries reject translated writes
+before dispatch. After a translated edit, both the SDK receipt and the final
+track readback must confirm the same four exact boundaries; otherwise treat
+it as unverified and inspect before any further edit.
 The source list reports null for unconfirmed exact boundaries and
 `coordinate_conversion_available=false` when conversion cannot be verified.
 Use source time for speed changes, reverse playback, unknown speed, imprecise

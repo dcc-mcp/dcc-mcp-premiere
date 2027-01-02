@@ -228,7 +228,7 @@ class _Timeline:
             self.expected[key] = [shift(state) for state in self.expected[key]]
             self.native[key] = {i: shift(state) for i, state in self.native[key].items()}
 
-    def verify(self):
+    def verify(self, *, observe=None):
         if self.ripple_sequence is not None:
             for (_, kind), before in self.groups.items():
                 after = self.strict_tracks(self.ripple_sequence, kind)
@@ -254,6 +254,8 @@ class _Timeline:
                     playback = self.copies[key, state]
                     if playback is None or _playback(clip) != playback:
                         raise ValueError("Could not confirm the copied clip's speed and direction")
+            if observe is not None:
+                observe(observed)
 
 
 def _trim(clip, old, frame, values):

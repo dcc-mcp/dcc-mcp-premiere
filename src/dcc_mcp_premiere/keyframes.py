@@ -320,8 +320,27 @@ def _verify_requested(result, values, settings, remove):
             raise ValueError("Animation is not enabled")
 
 
-def _submit(target, locator, settings, *, remove):
+def _verify_translated_clip(clip, expected):
+    if _exact_bounds(ops._clip_data(clip)) != expected:
+        raise ValueError(
+            "Exact clip boundaries could not be confirmed after translated keyframe edit"
+        )
+
+
+def _verify_translated_track(observed, live, expected):
+    matches = [
+        clip for clip, _ in observed if clip.id == live.id and clip.id_source == live.id_source
+    ]
+    if len(matches) != 1:
+        raise ValueError("Translated keyframe clip could not be identified in final track readback")
+    _verify_translated_clip(matches[0], expected)
+
+
+def _submit(target, locator, settings, *, remove, translated=False):
     app, project, sequence, timeline, live, span = target
+    expected = _exact_bounds(ops._clip_data(live)) if translated else None
+    if expected is not None and None in expected:
+        raise PremiereOperationError("Exact native clip boundaries required before conversion")
     edit = _method(project, "remove_clip_keyframes" if remove else "set_clip_keyframes")
     result = None
     outcome = "unknown"
@@ -344,7 +363,12 @@ def _submit(target, locator, settings, *, remove):
             raise ValueError("Bridge could not confirm the keyframe edit")
         values = _frames(result, sequence, live, span, locator)
         _verify_requested(result, values, settings, remove)
-        timeline.verify()
+        if expected is not None:
+            _verify_translated_clip(ClipProxy(result["clip"]), expected)
+            # Reuse the existing final getClips observation, never issue another RPC.
+            timeline.verify(observe=lambda rows: _verify_translated_track(rows, live, expected))
+        else:
+            timeline.verify()
         if not ops._same_project(app.project, project.guid, project.path):
             raise ValueError("Active project changed during verification")
     except Exception as error:
@@ -386,7 +410,7 @@ def set_keyframes(
         "enable_time_varying": enable_time_varying,
         "clear_range": _range(clear_range, convert) if clear_range is not None else None,
     }
-    return _submit(target, locator, settings, remove=False)
+    return _submit(target, locator, settings, remove=False, translated=time_space != "source")
 
 
 def remove_keyframes(
@@ -426,4 +450,4 @@ def remove_keyframes(
         "source_range": _range(time_range, convert) if time_range is not None else None,
         "disable_time_varying": disable_time_varying,
     }
-    return _submit(target, locator, settings, remove=True)
+    return _submit(target, locator, settings, remove=True, translated=time_space != "source")

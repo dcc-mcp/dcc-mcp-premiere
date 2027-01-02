@@ -450,6 +450,7 @@ def test_exact_high_precision_normal_playback_zero_boundary(client, space, at, t
         spec["keyframes"][0]["sourceTicks"] if tool == "set_keyframes" else spec["sourceTicks"][0]
     )
     assert sent_ticks == str(HIGH_IN)
+    assert len(client.edits) == 1 and client.reads[VIDEO] == 1
 
 
 @pytest.mark.parametrize(
@@ -529,3 +530,74 @@ def test_exact_source_list_reports_conversion_available_including_zero(client):
     assert response["context"]["sequence_start_ticks"] == "0"
     assert response["context"]["source_in_ticks"] == "0"
     assert response["context"]["coordinate_conversion_available"] is True
+
+
+PRECISE_POST_CHECK_IN = 9_144_576_000_000_004
+
+
+@pytest.mark.parametrize("space,at", [("clip_offset", "0"), ("sequence", str(T))])
+@pytest.mark.parametrize("tool", ["set_keyframes", "remove_keyframes"])
+@pytest.mark.parametrize(
+    "fault", ["receipt_missing", "final_missing", "same_rounding", "one_tick", "receipt_one_tick"]
+)
+def test_translated_write_must_confirm_exact_boundaries_in_both_post_snapshots(
+    client, space, at, tool, fault
+):
+    before = PRECISE_POST_CHECK_IN
+    timing_snapshot(client, inPoint={"ticks": str(before)}, outPoint={"ticks": str(before + 4 * T)})
+    args = {**client.write, "time_space": space}
+    if tool == "set_keyframes":
+        args["keyframes"] = [{"time_ticks": at, "value": 42.5}]
+        frames = [point(before)]
+    else:
+        args["time_ticks"] = [at]
+        frames = []
+    client.result(frames, committed=True, editCommitted=True, readbackConfirmed=True)
+    # Official serializeTime can emit numeric seconds instead of native ticks.
+    # Both actual 9144576000000003 and pre 9144576000000004 can round to pre.
+    fallback = {"inPoint": float((before - 1) / T), "outPoint": float((before - 1 + 4 * T) / T)}
+    final = deepcopy(client.before[VIDEO][0])
+    if fault in ("receipt_missing", "same_rounding"):
+        client.reply["clip"].update(fallback)
+    if fault in ("final_missing", "same_rounding"):
+        final.update(fallback)
+    if fault == "one_tick":
+        final.update(
+            inPoint={"ticks": str(before - 1)}, outPoint={"ticks": str(before - 1 + 4 * T)}
+        )
+    if fault == "receipt_one_tick":
+        client.reply["clip"].update(
+            inPoint={"ticks": str(before - 1)}, outPoint={"ticks": str(before - 1 + 4 * T)}
+        )
+    client.after[VIDEO] = [final]
+    response = client.tool(tool, **args)
+    assert not response["success"] and response["context"]["outcome"] == "committed_unverified", (
+        response
+    )
+    assert "do not retry" in response["prompt"].lower()
+    assert response["context"]["host_result"] == client.reply
+    assert len(client.edits) == 1
+    assert client.reads[VIDEO] == (1 if fault in ("final_missing", "one_tick") else 0)
+
+
+@pytest.mark.parametrize("tool", ["set_keyframes", "remove_keyframes"])
+def test_explicit_source_keeps_existing_seconds_readback_compatibility(client, tool):
+    before = PRECISE_POST_CHECK_IN
+    timing_snapshot(client, inPoint={"ticks": str(before)}, outPoint={"ticks": str(before + 4 * T)})
+    args = dict(client.write)
+    if tool == "set_keyframes":
+        args["keyframes"] = [{"time_ticks": str(before), "value": 42.5}]
+        frames = [point(before)]
+    else:
+        args["time_ticks"] = [str(before)]
+        frames = []
+    client.result(frames, committed=True, editCommitted=True, readbackConfirmed=True)
+    fallback = {"inPoint": float(before / T), "outPoint": float((before + 4 * T) / T)}
+    client.reply["clip"].update(fallback)
+    final = deepcopy(client.before[VIDEO][0])
+    final.update(fallback)
+    client.after[VIDEO] = [final]
+    response = client.tool(tool, **args)
+    assert response["success"], response
+    assert response["context"]["outcome"] == "verified"
+    assert len(client.edits) == 1 and client.reads[VIDEO] == 1
