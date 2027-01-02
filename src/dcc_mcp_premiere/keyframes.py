@@ -88,14 +88,57 @@ def _method(project, name):
     return method
 
 
-def _converter(time_space, live, span):
+def _exact_tick(value):
+    """Only a named native ticks field is proof of an exact clip boundary."""
+    if not isinstance(value, dict):
+        return None
+    try:
+        tick = _ticks(value.get("ticks"))
+    except PremiereOperationError:
+        return None
+    rate = ops._TICKS_PER_SECOND
+    if "ticksPerSecond" in value and value["ticksPerSecond"] != str(rate):
+        return None
+    if "seconds" in value:
+        # The native seconds field is a float, not independent exact ticks.
+        # Permit one ULP of ordinary floating-point representation error only.
+        seconds = value["seconds"]
+        expected = tick / rate
+        if not _finite(seconds) or seconds < 0 or abs(seconds - expected) > math.ulp(expected):
+            return None
+    return tick
+
+
+def _exact_bounds(clip):
+    return tuple(_exact_tick(clip.get(name)) for name in ("start", "end", "in_point", "out_point"))
+
+
+def _conversion_bounds(live, span, requested):
+    exact = _exact_bounds(ops._clip_data(live))
+    if (
+        None in exact
+        or exact != _exact_bounds(requested)
+        or exact != (span.start, span.end, span.in_point, span.out_point)
+        or _playback(live) != (1, False)
+        or exact[1] - exact[0] != exact[3] - exact[2]
+    ):
+        return None
+    return exact
+
+
+def _converter(time_space, live, span, requested):
     if time_space not in ("source", "sequence", "clip_offset"):
         raise PremiereOperationError("time_space must be source, sequence or clip_offset")
     if time_space == "source":
         return lambda value: str(_ticks(value))
-    if _playback(live) != (1, False) or span.end - span.start != span.out_point - span.in_point:
-        raise PremiereOperationError("Use source ticks for clips without verified normal playback")
-    offset = span.in_point - span.start if time_space == "sequence" else span.in_point
+    bounds = _conversion_bounds(live, span, requested)
+    if bounds is None:
+        raise PremiereOperationError(
+            "Use source ticks unless all four clip boundaries are exact native ticks "
+            "and normal playback is verified. Inspect the sequence again."
+        )
+    start, _, in_point, _ = bounds
+    offset = in_point - start if time_space == "sequence" else in_point
 
     def convert(value):
         ticks = _ticks(value) + offset
@@ -210,10 +253,16 @@ def list_keyframes(*, clip, component_index, param_index, app_factory=Premiere):
         _frames(result, sequence, live, span, locator)
     except (CapabilityError, MethodNotFoundError) as error:
         raise PremiereOperationError(_UNAVAILABLE) from error
+    before = _exact_bounds(ops._clip_data(live))
+    observed = _exact_bounds(ops._clip_data(ClipProxy(result["clip"])))
+    confirmed = tuple(a if a == b else None for a, b in zip(before, observed))
     return {
         **result,
-        "sequence_start_ticks": str(span.start),
-        "source_in_ticks": str(span.in_point),
+        "sequence_start_ticks": str(confirmed[0]) if confirmed[0] is not None else None,
+        "source_in_ticks": str(confirmed[2]) if confirmed[2] is not None else None,
+        "coordinate_conversion_available": (
+            _conversion_bounds(live, span, clip) is not None and None not in confirmed
+        ),
         "speed": live.speed,
         "speed_reversed": live.speed_reversed,
     }
@@ -331,7 +380,7 @@ def set_keyframes(
     target = _target(
         clip, app_factory, write=True, guid=expected_project_guid, path=expected_project_path
     )
-    convert = _converter(time_space, target[4], target[5])
+    convert = _converter(time_space, target[4], target[5], clip)
     settings = {
         "keyframes": _prepare_points(keyframes, convert),
         "enable_time_varying": enable_time_varying,
@@ -365,7 +414,7 @@ def remove_keyframes(
     target = _target(
         clip, app_factory, write=True, guid=expected_project_guid, path=expected_project_path
     )
-    convert = _converter(time_space, target[4], target[5])
+    convert = _converter(time_space, target[4], target[5], clip)
     if time_ticks is not None:
         if not isinstance(time_ticks, list) or not 0 < len(time_ticks) <= _MAX_KEYS:
             raise PremiereOperationError("Provide 1 to 10000 removal times")

@@ -212,8 +212,12 @@ unknown track lock state as unlocked; manually inspect the track before writing.
 non-negative decimal tick strings, not floats; Premiere uses 254016000000
 ticks/second. Specify `time_space`: source (native), sequence, or clip_offset.
 The latter two translate through a fresh normal-speed, non-reversed clip
-snapshot; use source time for speed changes, reverse playback, unknown speed,
-or concurrently edited clips. `clear_range` and `remove_keyframes.time_range`
+snapshot with exact, named native tick strings for all four clip boundaries;
+missing, seconds-only, or contradictory boundaries reject translated writes.
+The source list reports null for unconfirmed exact boundaries and
+`coordinate_conversion_available=false` when conversion cannot be verified.
+Use source time for speed changes, reverse playback, unknown speed, imprecise
+boundaries, or concurrently edited clips. `clear_range` and `remove_keyframes.time_range`
 are half-open [start, end); exact removal uses `time_ticks` instead. No automatic
 retry, hidden second transaction or undo is performed.
 

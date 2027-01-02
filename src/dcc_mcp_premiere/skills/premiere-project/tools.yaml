@@ -475,7 +475,7 @@ tools:
     timeout_hint_secs: 60
     source_file: scripts/remove_video_transition.py
   - name: list_keyframes
-    description: Read native scalar or PointF keyframes on one clip parameter. Returns exact source ticks, component and parameter identities, and whether interpolation can be verified.
+    description: Read native scalar or PointF keyframes on one clip parameter. Returns exact source key ticks, component and parameter identities, interpolation visibility, and whether clip-coordinate conversion can be verified.
     input_schema:
       type: object
       required: [clip, component_index, param_index]
@@ -497,7 +497,7 @@ tools:
     timeout_hint_secs: 60
     source_file: scripts/list_keyframes.py
   - name: set_keyframes
-    description: Upsert scalar or PointF keyframes on one clip parameter in one native transaction. Use fresh identities and exact tick strings. Source time is native; sequence or clip-offset ticks require verified normal playback. Point interpolation may not be verifiable.
+    description: Upsert scalar or PointF keyframes on one clip parameter in one native transaction. Use fresh identities and exact tick strings. Source time is native; sequence or clip-offset ticks require verified normal playback and four exact native clip boundaries. Point interpolation may not be verifiable.
     input_schema:
       type: object
       required: [clip, component_index, param_index, expected_match_name, expected_param_display_name, time_space, keyframes]
@@ -509,7 +509,7 @@ tools:
         param_index: {type: integer, minimum: 0, maximum: 9999}
         expected_match_name: {type: string, minLength: 1, maxLength: 512, description: "Exact component matchName returned by list_keyframes."}
         expected_param_display_name: {type: string, maxLength: 512, description: "Exact raw parameter displayName returned by list_keyframes; empty or whitespace names are valid."}
-        time_space: {type: string, enum: [source, sequence, clip_offset], description: "All times are decimal tick strings in this space; source is Premiere's native coordinate."}
+        time_space: {type: string, enum: [source, sequence, clip_offset], description: "All times are decimal tick strings in this space; source is native. Other spaces require four exact native clip boundaries."}
         keyframes:
           type: array
           minItems: 1

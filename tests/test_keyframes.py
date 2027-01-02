@@ -361,3 +361,171 @@ def test_audio_parameter_uses_same_native_keyframe_path(client):
     )
     assert response["success"], response
     assert client.edits[0][1][1]["id"] == client.audio["id"]
+
+
+# Regression for the official serializeTime seconds-only fallback: near 36,000 s,
+# the true integer tick is not round-trippable through a binary float.
+HIGH_IN = 9_144_576_000_000_001
+ROUNDED_IN = 9_144_576_000_000_003
+
+
+def timing_snapshot(client, **timing):
+    client.before[VIDEO][0].update(timing)
+    seq = client.tool("inspect_sequence", sequence="seq1")["context"]
+    clip = seq["video_tracks"][0]["clips"][0]
+    client.locator["clip"] = client.write["clip"] = clip
+
+
+@pytest.mark.parametrize("space,at", [("clip_offset", "0"), ("sequence", str(T))])
+@pytest.mark.parametrize("tool", ["set_keyframes", "remove_keyframes"])
+def test_seconds_only_boundary_cannot_authorize_converted_write(client, space, at, tool):
+    timing_snapshot(client, inPoint=HIGH_IN / T, outPoint=(HIGH_IN + 4 * T) / T)
+    args = dict(**{**client.write, "time_space": space})
+    if tool == "set_keyframes":
+        args["keyframes"] = [{"time_ticks": at, "value": 42.5}]
+        frames = [point(ROUNDED_IN)]
+    else:
+        args["time_ticks"] = [at]
+        frames = []
+    client.result(frames, committed=True, editCommitted=True, readbackConfirmed=True)
+    response = client.tool(tool, **args)
+    assert not response["success"] and not client.edits, response
+
+
+def test_seconds_only_boundary_list_is_source_readable_but_not_convertible(client):
+    timing_snapshot(client, inPoint=HIGH_IN / T, outPoint=(HIGH_IN + 4 * T) / T)
+    client.result([point(HIGH_IN)])
+    response = client.tool("list_keyframes", **client.locator)
+    assert response["success"], response
+    data = response["context"]
+    assert data["keyframes"] == [point(HIGH_IN)]
+    assert data["sequence_start_ticks"] == str(T)
+    assert data["source_in_ticks"] is None
+    assert data["coordinate_conversion_available"] is False
+    assert not client.edits
+
+
+@pytest.mark.parametrize("tool", ["set_keyframes", "remove_keyframes"])
+def test_seconds_only_boundary_preserves_explicit_source_write(client, tool):
+    timing_snapshot(client, inPoint=HIGH_IN / T, outPoint=(HIGH_IN + 4 * T) / T)
+    args = dict(client.write)
+    if tool == "set_keyframes":
+        args["keyframes"] = [{"time_ticks": str(HIGH_IN), "value": 42.5}]
+        frames = [point(HIGH_IN)]
+    else:
+        args["time_ticks"] = [str(HIGH_IN)]
+        frames = []
+    client.result(frames, committed=True, editCommitted=True, readbackConfirmed=True)
+    response = client.tool(tool, **args)
+    assert response["success"], response
+    spec = client.edits[0][1][2]
+    sent_ticks = (
+        spec["keyframes"][0]["sourceTicks"] if tool == "set_keyframes" else spec["sourceTicks"][0]
+    )
+    assert sent_ticks == str(HIGH_IN)
+
+
+@pytest.mark.parametrize("space,at", [("clip_offset", "0"), ("sequence", "0")])
+@pytest.mark.parametrize("tool", ["set_keyframes", "remove_keyframes"])
+def test_exact_high_precision_normal_playback_zero_boundary(client, space, at, tool):
+    timing_snapshot(
+        client,
+        start={"ticks": "0", "seconds": 0, "ticksPerSecond": str(T)},
+        end={"ticks": str(4 * T)},
+        inPoint={"ticks": str(HIGH_IN), "seconds": HIGH_IN / T, "ticksPerSecond": str(T)},
+        outPoint={"ticks": str(HIGH_IN + 4 * T)},
+    )
+    args = dict(**{**client.write, "time_space": space})
+    if tool == "set_keyframes":
+        args["keyframes"] = [{"time_ticks": at, "value": 42.5}]
+        frames = [point(HIGH_IN)]
+    else:
+        args["time_ticks"] = [at]
+        frames = []
+    client.result(frames, committed=True, editCommitted=True, readbackConfirmed=True)
+    response = client.tool(tool, **args)
+    assert response["success"], response
+    spec = client.edits[0][1][2]
+    sent_ticks = (
+        spec["keyframes"][0]["sourceTicks"] if tool == "set_keyframes" else spec["sourceTicks"][0]
+    )
+    assert sent_ticks == str(HIGH_IN)
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"seconds": 2},
+        {"ticks": str(2 * T), "seconds": 3},
+        {"ticks": str(2 * T), "ticksPerSecond": "1000"},
+        {"ticks": 2 * T},
+        {"ticks": "0" + str(2 * T)},
+        str(2 * T),
+    ],
+)
+def test_untrusted_native_boundary_refuses_exact_offset(client, bad):
+    timing_snapshot(client, inPoint=bad)
+    client.result([point(2 * T)], committed=True, editCommitted=True, readbackConfirmed=True)
+    response = client.tool(
+        "set_keyframes",
+        **{**client.write, "time_space": "clip_offset"},
+        keyframes=[{"time_ticks": "0", "value": 42.5}],
+    )
+    assert not response["success"] and not client.edits, response
+
+
+@pytest.mark.parametrize(
+    "field,seconds",
+    [
+        ("start", 1),
+        ("end", 5),
+        ("inPoint", 2),
+        ("outPoint", 6),
+    ],
+)
+@pytest.mark.parametrize("tool", ["set_keyframes", "remove_keyframes"])
+def test_each_boundary_must_carry_explicit_ticks(client, field, seconds, tool):
+    timing_snapshot(client, **{field: seconds})
+    args = {**client.write, "time_space": "clip_offset"}
+    if tool == "set_keyframes":
+        args["keyframes"] = [{"time_ticks": "0", "value": 42.5}]
+        frames = [point(2 * T)]
+    else:
+        args["time_ticks"] = ["0"]
+        frames = []
+    client.result(frames, committed=True, editCommitted=True, readbackConfirmed=True)
+    response = client.tool(tool, **args)
+    assert not response["success"] and not client.edits, response
+
+
+def test_lossy_requested_snapshot_is_not_authority_even_when_live_ticks_are_exact(client):
+    args = {**client.write, "time_space": "clip_offset", "clip": {**client.video, "in_point": 2}}
+    client.result([point(2 * T)], committed=True, editCommitted=True, readbackConfirmed=True)
+    response = client.tool("set_keyframes", **args, keyframes=[{"time_ticks": "0", "value": 42.5}])
+    assert not response["success"] and not client.edits, response
+
+
+def test_list_reports_boundary_unknown_if_result_loses_ticks(client):
+    client.result([point(2 * T)])
+    client.reply["clip"]["inPoint"] = 2
+    response = client.tool("list_keyframes", **client.locator)
+    assert response["success"], response
+    assert response["context"]["source_in_ticks"] is None
+    assert response["context"]["coordinate_conversion_available"] is False
+    assert not client.edits
+
+
+def test_exact_source_list_reports_conversion_available_including_zero(client):
+    timing_snapshot(
+        client,
+        start={"ticks": "0"},
+        end={"ticks": str(4 * T)},
+        inPoint={"ticks": "0"},
+        outPoint={"ticks": str(4 * T)},
+    )
+    client.result([point(0)])
+    response = client.tool("list_keyframes", **client.locator)
+    assert response["success"], response
+    assert response["context"]["sequence_start_ticks"] == "0"
+    assert response["context"]["source_in_ticks"] == "0"
+    assert response["context"]["coordinate_conversion_available"] is True

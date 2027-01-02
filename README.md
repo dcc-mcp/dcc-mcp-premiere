@@ -206,7 +206,8 @@ strings; use the fresh clip and the component/parameter identity from
 `list_keyframes`. `set_keyframes` and `remove_keyframes` submit one native
 transaction and report confirmed, no-change, or uncertain outcomes. Source,
 sequence and clip-offset time spaces are explicit; conversion from sequence
-or clip offset requires normal playback. PointF interpolation cannot be
+or clip offset requires normal playback and four exact native tick boundaries.
+Seconds-only boundaries are not precise enough for conversion. PointF interpolation cannot be
 verified on Premiere 25.6.3. Inspect any uncertain result before editing.
 
 ### Timeline workflow and After Effects handoff
