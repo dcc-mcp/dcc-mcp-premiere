@@ -76,8 +76,9 @@ def _playback(clip):
 class _Timeline:
     """Read each involved track once, then compare its complete expected contents once."""
 
-    def __init__(self, app):
+    def __init__(self, app, *, require_unlocked=True):
         self.app = app
+        self.require_unlocked = require_unlocked
         self.copies = {}
         self.groups = {}
         self.tracks = {}
@@ -102,7 +103,7 @@ class _Timeline:
             raise PremiereOperationError(f"Missing or ambiguous {kind} track {index}")
         # Older Premiere UXP hosts do not expose track lock state. Preserve
         # unknown as unknown and only reject a confirmed lock.
-        if matches[0].is_locked is True:
+        if self.require_unlocked and matches[0].is_locked is True:
             raise PremiereOperationError(f"Locked {kind} track {index}")
         self._snapshot(key, matches[0])
         return key
@@ -227,7 +228,7 @@ class _Timeline:
             self.expected[key] = [shift(state) for state in self.expected[key]]
             self.native[key] = {i: shift(state) for i, state in self.native[key].items()}
 
-    def verify(self):
+    def verify(self, *, observe=None):
         if self.ripple_sequence is not None:
             for (_, kind), before in self.groups.items():
                 after = self.strict_tracks(self.ripple_sequence, kind)
@@ -253,6 +254,8 @@ class _Timeline:
                     playback = self.copies[key, state]
                     if playback is None or _playback(clip) != playback:
                         raise ValueError("Could not confirm the copied clip's speed and direction")
+            if observe is not None:
+                observe(observed)
 
 
 def _trim(clip, old, frame, values):

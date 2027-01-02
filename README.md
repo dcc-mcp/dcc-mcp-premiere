@@ -90,7 +90,7 @@ Follow the [installation and lifecycle guide](https://github.com/dcc-mcp/dcc-mcp
 adapter and generated UXP bridge. Configure the same private `ADOBEPY_TOKEN`
 in the environment for the adapter and bridge; do not put it on a command line.
 
-This source tree declares `adobepy==0.20.0` and `dcc-mcp-core>=0.22.2,!=0.22.5,<1.0.0`.
+This source tree declares `adobepy==0.25.0` and `dcc-mcp-core>=0.22.2,!=0.22.5,<1.0.0`.
 These match the compatibility declaration in the bundled `premiere-project` Skill.
 
 For development or an Internal deployment with an approved prebuilt UXP bridge,
@@ -146,6 +146,7 @@ Inspection:
 - `list_project_items`
 - `get_media_frame_rate`
 - `list_selected_clips`
+- `list_video_transitions`
 - `list_encoder_presets`
 
 Project and timeline authoring:
@@ -164,6 +165,8 @@ Project and timeline authoring:
 - `move_clip_to_track` (same timing, existing same-type track with no overlap)
 - `copy_clip`
 - `remove_clips`
+- `set_video_transition`
+- `remove_video_transition`
 - `build_timeline_from_sidecar`
 - `create_marker`
 
@@ -190,6 +193,22 @@ To edit existing clips, pass complete clip snapshots from `inspect_sequence`.
 Select audio explicitly. Each edit uses one transaction and checks the affected
 tracks. If the outcome is `unknown` or `committed_unverified`, inspect the
 timeline before taking further action.
+
+Native video transitions require a transition-capable AdobePy SDK and UXP
+bridge. The matching AdobePy 0.25.0 bridge provides these methods.
+List exact match names, then set (add or replace) or remove at the `start`
+or `end` of a video clip. Each write requests one transaction. A `committed`
+result reports only track counts and unchanged clip ranges. Check the actual
+cut visually before retrying, especially when replacement leaves totals unchanged.
+
+Native clip keyframes support scalar and PointF values using exact source tick
+strings; use the fresh clip and the component/parameter identity from
+`list_keyframes`. `set_keyframes` and `remove_keyframes` submit one native
+transaction and report confirmed, no-change, or uncertain outcomes. Source,
+sequence and clip-offset time spaces are explicit; conversion from sequence
+or clip offset requires normal playback and four exact native tick boundaries.
+Seconds-only boundaries are not precise enough for conversion. PointF interpolation cannot be
+verified on Premiere 25.6.3. Inspect any uncertain result before editing.
 
 ### Timeline workflow and After Effects handoff
 

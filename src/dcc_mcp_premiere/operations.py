@@ -808,7 +808,7 @@ def get_media_frame_rate(
                 pass
 
     try:
-        # Pinned adobepy 0.20.0 structured DOM path: module -> static Project
+        # Pinned adobepy 0.25.0 structured DOM path: module -> static Project
         # class -> getActiveProject()/getRootItem(). Static casts come from the
         # same module, mirroring the documented Premiere UXP object model.
         module = track(dom.root("module"))
